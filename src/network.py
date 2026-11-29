@@ -24,6 +24,16 @@ from config import (
 )
 
 
+def two_hidden_layers(input_size: int, output_size: int) -> nn.Sequential:
+    """128 နဲ့ 128 အလွှာနှစ်ခု။ အပေါ်က ကွန်ရက်နှစ်ခုလုံး ဒီပုံစံ။
+    Two layers of 128. Both networks above are built this way.
+    """
+    first_layer: nn.Linear = nn.Linear(input_size, HIDDEN_LAYER_SIZE)
+    second_layer: nn.Linear = nn.Linear(HIDDEN_LAYER_SIZE, HIDDEN_LAYER_SIZE)
+    output_layer: nn.Linear = nn.Linear(HIDDEN_LAYER_SIZE, output_size)
+    return nn.Sequential(first_layer, nn.ELU(), second_layer, nn.ELU(), output_layer)
+
+
 class ActorCritic(nn.Module):
     """သရုပ်ဆောင်နဲ့ တန်ဖိုးကွန်ရက်ကို ခွဲထားတယ်။ တန်ဖိုးအကြီးက မူဝါဒကို မဖျက်အောင်။
     Separate actor and critic so the value scale does not drown the policy.
@@ -44,20 +54,8 @@ class ActorCritic(nn.Module):
         Build two 128-128 networks. The force output starts at zero.
         """
         super().__init__()
-        self.actor = nn.Sequential(
-            nn.Linear(observation_size, HIDDEN_LAYER_SIZE),
-            nn.ELU(),
-            nn.Linear(HIDDEN_LAYER_SIZE, HIDDEN_LAYER_SIZE),
-            nn.ELU(),
-            nn.Linear(HIDDEN_LAYER_SIZE, action_size),
-        )
-        self.critic = nn.Sequential(
-            nn.Linear(observation_size, HIDDEN_LAYER_SIZE),
-            nn.ELU(),
-            nn.Linear(HIDDEN_LAYER_SIZE, HIDDEN_LAYER_SIZE),
-            nn.ELU(),
-            nn.Linear(HIDDEN_LAYER_SIZE, 1),
-        )
+        self.actor = two_hidden_layers(observation_size, action_size)
+        self.critic = two_hidden_layers(observation_size, 1)
         # အစအားက ၀။ လေ့ကျင့်မှုက လိုအပ်မှ အားကို တည်ဆောက်တယ်။
         # The first force is zero. Training builds a force only when the reward asks for one.
         nn.init.zeros_(self.actor[-1].weight)
@@ -68,17 +66,20 @@ class ActorCritic(nn.Module):
         """အားပျမ်းမျှနဲ့ အခြေအနေတန်ဖိုးကို ပြန်ပေးတယ်။
         Return the mean force and the state value.
         """
-        return self.actor(observation), self.critic(observation).squeeze(-1)
+        mean_push: torch.Tensor = self.actor(observation)
+        score_guess: torch.Tensor = self.critic(observation).squeeze(-1)
+        return mean_push, score_guess
 
     def _dist(self, action_mean: torch.Tensor) -> torch.distributions.Normal:
         """အားပျမ်းမျှပတ်လည် ပုံမှန်ဖြန့်ကျက်မှု။ ကျပန်းပမာဏကို အကန့်အသတ်ထဲ ညှပ်ထားတယ်။
         Normal distribution around the mean force. The noise stays inside its limits.
         """
-        standard_deviation = self.log_standard_deviation.clamp(
+        limited_log_noise: torch.Tensor = self.log_standard_deviation.clamp(
             LOG_STANDARD_DEVIATION_MINIMUM,
             LOG_STANDARD_DEVIATION_MAXIMUM,
-        ).exp()
-        return torch.distributions.Normal(action_mean, standard_deviation)
+        )
+        noise_size: torch.Tensor = limited_log_noise.exp()
+        return torch.distributions.Normal(action_mean, noise_size)
 
     def evaluate(
         self,

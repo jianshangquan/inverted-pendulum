@@ -160,12 +160,11 @@ def check_policy(
     held, final_angle, final_cart_position, ended = describe_rollout(
         "from down", angles, cart_positions, ended, EVALUATION_TAIL_SECONDS
     )
-    passed = (
-        (not ended)
-        and held >= CHECK_HOLD_FRACTION
-        and abs(final_angle) < CHECK_FINAL_ANGLE_DEGREES
-        and abs(final_cart_position) < CHECK_CART_LIMIT
-    )
+    did_not_fall: bool = not ended
+    held_long_enough: bool = held >= CHECK_HOLD_FRACTION
+    finished_upright: bool = abs(final_angle) < CHECK_FINAL_ANGLE_DEGREES
+    cart_near_the_center: bool = abs(final_cart_position) < CHECK_CART_LIMIT
+    passed: bool = did_not_fall and held_long_enough and finished_upright and cart_near_the_center
     print(f"check: {'ok' if passed else 'failed'}")
     return passed
 

@@ -17,8 +17,10 @@ def training_device() -> torch.device:
     """ရနိုင်တဲ့ အမြန်ဆုံး ပရိုဆက်ဆာကို ပြန်ပေးတယ်။
     Return the fastest processor that is available.
     """
-    if torch.cuda.is_available():
+    has_nvidia_gpu: bool = torch.cuda.is_available()
+    if has_nvidia_gpu:
         return torch.device("cuda")
-    if torch.backends.mps.is_available():
+    has_apple_gpu: bool = torch.backends.mps.is_available()
+    if has_apple_gpu:
         return torch.device("mps")
     return torch.device("cpu")

@@ -21,8 +21,12 @@ def normalize(observation: np.ndarray, mean: np.ndarray, variance: np.ndarray) -
     """အခြေအနေကို ပျမ်းမျှ ၀၊ ကွဲလွဲမှု ၁ နား ပြန်ညှိပြီး အရမ်းကြီးရင် ညှပ်တယ်။
     Shift the observation toward mean 0 and variance 1, then clip extreme values.
     """
-    centered = (np.asarray(observation, dtype=np.float64) - mean) / np.sqrt(variance + NORMALIZED_OBSERVATION_EPSILON)
-    return np.clip(centered, -NORMALIZED_OBSERVATION_LIMIT, NORMALIZED_OBSERVATION_LIMIT).astype(np.float32)
+    observation_as_float: np.ndarray = np.asarray(observation, dtype=np.float64)
+    centered: np.ndarray = observation_as_float - mean
+    spread: np.ndarray = np.sqrt(variance + NORMALIZED_OBSERVATION_EPSILON)
+    scaled: np.ndarray = centered / spread
+    clipped: np.ndarray = np.clip(scaled, -NORMALIZED_OBSERVATION_LIMIT, NORMALIZED_OBSERVATION_LIMIT)
+    return clipped.astype(np.float32)
 
 
 def deterministic_action(
@@ -37,8 +41,10 @@ def deterministic_action(
     ပြန်ကြည့်မှု၊ အကဲဖြတ်၊ စစ်ဆေးမှုက ဒီအားကို သုံးတယ်။
     Playback, evaluation, and the headless check use this action.
     """
-    normalized_observation = normalize(observation, mean, variance)
+    scaled_observation: np.ndarray = normalize(observation, mean, variance)
     with torch.no_grad():
-        observation_tensor = torch.as_tensor(normalized_observation).unsqueeze(0)
-        action = network.forward(observation_tensor)[0].squeeze(0).clamp(-ACTION_COMMAND_LIMIT, ACTION_COMMAND_LIMIT).numpy()
-    return np.asarray(action, dtype=np.float32)
+        one_row: torch.Tensor = torch.as_tensor(scaled_observation).unsqueeze(0)
+        mean_push: torch.Tensor = network.forward(one_row)[0]
+        limited_push: torch.Tensor = mean_push.squeeze(0).clamp(-ACTION_COMMAND_LIMIT, ACTION_COMMAND_LIMIT)
+        push: np.ndarray = limited_push.numpy()
+    return np.asarray(push, dtype=np.float32)

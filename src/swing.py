@@ -59,9 +59,9 @@ class SwingUp:
         pole_body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pole")
         self.mass = float(model.body_mass[pole_body])
         self.center_of_mass_distance = float(model.body_ipos[pole_body, 2])
-        self.inertia = float(
-            model.body_inertia[pole_body, 1] + self.mass * self.center_of_mass_distance * self.center_of_mass_distance
-        )
+        spin_of_the_body: float = float(model.body_inertia[pole_body, 1])
+        spin_from_the_offset: float = self.mass * self.center_of_mass_distance * self.center_of_mass_distance
+        self.inertia = spin_of_the_body + spin_from_the_offset
         self.gravity = float(-model.opt.gravity[2])
         self.upright_energy = self.mass * self.gravity * self.center_of_mass_distance
         self.balancing = True
@@ -90,11 +90,14 @@ class SwingUp:
         # အရွေ့စွမ်းအင် ပေါင်း အမြင့်စွမ်းအင်။ အပေါ်စွမ်းအင်ထက် နည်းရင် ဆွဲတင်၊ များရင် နှေးအောင် ဆွဲတယ်။
         # Kinetic energy plus height energy. Below the upright energy the cart pumps;
         # above it, the cart slows the pole.
-        energy = (
-            0.5 * self.inertia * pole_rate * pole_rate
-            + self.mass * self.gravity * self.center_of_mass_distance * np.cos(pole_angle)
-        )
-        pump = ENERGY_GAIN * (energy - self.upright_energy) * pole_rate * np.cos(pole_angle)
-        center = -CART_POSITION_GAIN * float(data.qpos[0]) - CART_VELOCITY_GAIN * float(data.qvel[0])
-        command = float(np.clip(pump + center, -force_limit, force_limit))
-        return np.array([command / force_limit], dtype=np.float32)
+        kinetic_energy: float = 0.5 * self.inertia * pole_rate * pole_rate
+        height_energy: float = self.mass * self.gravity * self.center_of_mass_distance * float(np.cos(pole_angle))
+        energy: float = kinetic_energy + height_energy
+        energy_gap: float = energy - self.upright_energy
+        pump: float = ENERGY_GAIN * energy_gap * pole_rate * float(np.cos(pole_angle))
+        cart_position: float = float(data.qpos[0])
+        cart_velocity: float = float(data.qvel[0])
+        pull_toward_center: float = -CART_POSITION_GAIN * cart_position - CART_VELOCITY_GAIN * cart_velocity
+        force_in_newtons: float = float(np.clip(pump + pull_toward_center, -force_limit, force_limit))
+        force_from_minus_one_to_one: float = force_in_newtons / force_limit
+        return np.array([force_from_minus_one_to_one], dtype=np.float32)

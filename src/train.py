@@ -159,6 +159,78 @@ def sample_start(random_generator: np.random.Generator, completed_steps: int) ->
     return pole_angle, cart_position, joint_velocity
 
 
+def score_recorded_pushes(
+    reward_buffer: np.ndarray,
+    value_buffer: np.ndarray,
+    next_value_buffer: np.ndarray,
+    termination_buffer: np.ndarray,
+    discount: float,
+    gae_lambda: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """နောက်ပြန်လျှောက်ပြီး တွန်းချက်တိုင်း ဘယ်လောက်ကူညီလဲ တွက်တယ်။
+    Walk backward and score how helpful each push was.
+
+    နောက်က ဆုကောင်းရင် အဲဒီတွန်းချက်က အမှတ်ရတယ်။ ပြီးရင် အမှတ်တွေကို ပျမ်းမျှ ၀ ဖြစ်အောင် ညှိတယ်။
+    A later good score gives credit to the push before it. The scores are then centered at 0.
+    """
+    step_count: int = int(reward_buffer.shape[0])
+    helpfulness: np.ndarray = np.zeros(step_count, dtype=np.float32)
+    credit_from_later_steps: float = 0.0
+    time_index: int
+    for time_index in range(step_count - 1, -1, -1):
+        better_than_expected = (
+            reward_buffer[time_index]
+            + discount * next_value_buffer[time_index]
+            - value_buffer[time_index]
+        )
+        future_still_counts = 1.0 - termination_buffer[time_index]
+        credit_from_later_steps = better_than_expected + discount * gae_lambda * future_still_counts * credit_from_later_steps
+        helpfulness[time_index] = credit_from_later_steps
+    target_return: np.ndarray = helpfulness + value_buffer
+    centered_helpfulness: np.ndarray = (helpfulness - helpfulness.mean()) / (helpfulness.std() + ADVANTAGE_EPSILON)
+    return centered_helpfulness, target_return
+
+
+def test_from_two_starts(
+    environment: CartPoleEnv,
+    network: ActorCritic,
+    observation_mean: np.ndarray,
+    observation_variance: np.ndarray,
+) -> tuple[float, float, bool, float]:
+    """အောက်က စတာနဲ့ ယိမ်းနေတာ နှစ်ခုလုံး စမ်းတယ်။
+    Test a hanging start and a leaning start.
+
+    ပြန်တန်ဖိုးက ယိမ်းကိုင်အမှတ်၊ အောက်ကနေ ကိုင်အမှတ်၊ ပြုတ်ကျသလား၊ နောက်ဆုံးထောင့်။
+    Returns the lean-hold score, the from-hanging score, whether it fell, and the final angle.
+    """
+    hanging_angles: np.ndarray
+    hanging_ended: bool
+    hanging_angles, _, hanging_ended = rollout_policy(
+        environment,
+        network,
+        observation_mean,
+        observation_variance,
+        np.pi,
+        EVALUATION_HANG_SECONDS,
+    )
+    lean_angles: np.ndarray
+    lean_angles, _, _ = rollout_policy(
+        environment,
+        network,
+        observation_mean,
+        observation_variance,
+        EVALUATION_LEAN_ANGLE,
+        EVALUATION_LEAN_SECONDS,
+    )
+    from_hanging_score: float = upright_fraction(hanging_angles, EVALUATION_TAIL_SECONDS)
+    from_lean_score: float = upright_fraction(lean_angles, EVALUATION_TAIL_SECONDS)
+    if hanging_angles.size:
+        final_angle_degrees: float = float(np.rad2deg(hanging_angles[-1]))
+    else:
+        final_angle_degrees = float("nan")
+    return from_lean_score, from_hanging_score, hanging_ended, final_angle_degrees
+
+
 class _Best(TypedDict):
     """အကဲဖြတ်အမှတ် အမြင့်ဆုံး မူဝါဒ။ လေ့ကျင့်မှုအဆုံးမှာ ဒီဟာကို ပြန်သိမ်းတယ်။
     Highest-scoring policy seen in evaluation. Training restores it at the end.
@@ -297,16 +369,16 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         time_index: int
         for time_index in range(rollout_length):
             raw_observation_buffer[time_index] = observation
-            normalized_observation: np.ndarray = normalize(observation, observation_mean, observation_variance)
-            observation_tensor: torch.Tensor = torch.as_tensor(normalized_observation, device=device).unsqueeze(0)
-            action_mean: torch.Tensor
-            value: torch.Tensor
+            scaled_observation: np.ndarray = normalize(observation, observation_mean, observation_variance)
+            one_row: torch.Tensor = torch.as_tensor(scaled_observation, device=device).unsqueeze(0)
             with torch.no_grad():
-                action_mean, value = network.forward(observation_tensor)
-                action_distribution: torch.distributions.Normal = network._dist(action_mean)
-                sampled_action: torch.Tensor = action_distribution.sample()
-                log_probability: torch.Tensor = action_distribution.log_prob(sampled_action).sum(-1)
-            raw_action: np.ndarray = sampled_action.squeeze(0).cpu().numpy()
+                mean_push: torch.Tensor
+                score_guess: torch.Tensor
+                mean_push, score_guess = network.forward(one_row)
+                possible_pushes: torch.distributions.Normal = network._dist(mean_push)
+                sampled_push: torch.Tensor = possible_pushes.sample()
+                chance_of_this_push: torch.Tensor = possible_pushes.log_prob(sampled_push).sum(-1)
+            raw_action: np.ndarray = sampled_push.squeeze(0).cpu().numpy()
             applied_action: np.ndarray = np.clip(raw_action, -1.0, 1.0)
             next_observation: np.ndarray
             reward: float
@@ -314,22 +386,23 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
             truncated: bool
             info: dict[str, float]
             next_observation, reward, terminated, truncated, info = environment.step(applied_action)
+            # ပြုတ်ကျရင် နောက်ဆု မရှိတော့ဘူး။ အချိန်ကုန်ရုံဆို နောက်အခြေအနေကို ဆက်ခန့်မှန်းတယ်။
+            # A fall has no future reward. A timeout still asks what the next moment is worth.
             next_value: float
-            with torch.no_grad():
-                # ပြုတ်ကျလို့ ပြီးရင် နောက်တန်ဖိုး ၀။ အချိန်ကုန်ရုံဆို နောက်အခြေအနေတန်ဖိုးကို သုံးတယ်။
-                # A fall ends the future, so the next value is 0. A timeout still uses the next state's value.
-                if terminated:
-                    next_value = 0.0
-                else:
-                    next_normalized_observation: np.ndarray = normalize(next_observation, observation_mean, observation_variance)
-                    next_observation_tensor: torch.Tensor = torch.as_tensor(next_normalized_observation, device=device).unsqueeze(0)
-                    next_value = float(network.forward(next_observation_tensor)[1].item())
+            if terminated:
+                next_value = 0.0
+            else:
+                with torch.no_grad():
+                    next_scaled_observation: np.ndarray = normalize(next_observation, observation_mean, observation_variance)
+                    next_row: torch.Tensor = torch.as_tensor(next_scaled_observation, device=device).unsqueeze(0)
+                    next_score_guess: torch.Tensor = network.forward(next_row)[1]
+                    next_value = float(next_score_guess.item())
 
-            normalized_observation_buffer[time_index] = normalized_observation
+            normalized_observation_buffer[time_index] = scaled_observation
             action_buffer[time_index] = raw_action
-            log_probability_buffer[time_index] = float(log_probability.item())
+            log_probability_buffer[time_index] = float(chance_of_this_push.item())
             reward_buffer[time_index] = reward
-            value_buffer[time_index] = float(value.item())
+            value_buffer[time_index] = float(score_guess.item())
             next_value_buffer[time_index] = next_value
             termination_buffer[time_index] = float(terminated)
             height_buffer[time_index] = info["upright"]
@@ -349,55 +422,52 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
             observation_mean, observation_variance, observation_count, raw_observation_buffer
         )
         # အဆင့် ၂။ တွန်းချက်တိုင်းကို အမှတ်ပေးတယ်။
-        # နောက်က ဆုကောင်းရင် အဲဒီတွန်းချက်က ကူညီခဲ့တယ်။ နောက်ပြန်လျှောက်မှ အဲဒီအမှတ်ကို သိတယ်။
         # Step 2. Score every push.
-        # A push was helpful when the rewards after it were good. Walking backward is how that score is found.
-        advantages: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
-        last_advantage: float = 0.0
-        for time_index in range(rollout_length - 1, -1, -1):
-            temporal_difference: float = (
-                reward_buffer[time_index]
-                + discount * next_value_buffer[time_index]
-                - value_buffer[time_index]
-            )
-            last_advantage = temporal_difference + discount * gae_lambda * (1.0 - termination_buffer[time_index]) * last_advantage
-            advantages[time_index] = last_advantage
-        returns: np.ndarray = advantages + value_buffer
-        advantages = (advantages - advantages.mean()) / (advantages.std() + ADVANTAGE_EPSILON)
+        advantages: np.ndarray
+        returns: np.ndarray
+        advantages, returns = score_recorded_pushes(
+            reward_buffer,
+            value_buffer,
+            next_value_buffer,
+            termination_buffer,
+            discount,
+            gae_lambda,
+        )
 
+        # အဆင့် ၃။ ကွန်ရက်ကို နည်းနည်းပဲ ပြင်တယ်။ ကူညီတဲ့ တွန်းချက်ကို ပိုလုပ်အောင်။
+        # တစ်ခါတည်း ၂၀ ရာခိုင်နှုန်းထက် ပိုမပြောင်းရ။
+        # Step 3. Change the network only a little, so a helpful push becomes more likely.
+        # One update may not move a push by more than 20 percent.
         observation_batch: torch.Tensor = torch.as_tensor(normalized_observation_buffer, device=device)
         action_batch: torch.Tensor = torch.as_tensor(action_buffer, device=device)
         old_log_probability: torch.Tensor = torch.as_tensor(log_probability_buffer, device=device)
         advantage_batch: torch.Tensor = torch.as_tensor(advantages, device=device)
         return_batch: torch.Tensor = torch.as_tensor(returns, device=device)
-
-        # အဆင့် ၃။ ကွန်ရက်ကို နည်းနည်းပဲ ပြင်တယ်။
-        # ကူညီတဲ့ တွန်းချက်ကို ပိုလုပ်အောင်၊ မကူညီတဲ့ တွန်းချက်ကို လျှော့အောင်။
-        # တစ်ခါတည်း ၂၀ ရာခိုင်နှုန်းထက် ပိုမပြောင်းရ။ ပြင်းပြင်းပြင်ရင် တိုင်ကို ပြုတ်ကျစေတယ်။
-        # Step 3. Change the network only a little.
-        # Helpful pushes become more likely, and unhelpful pushes become less likely.
-        # One update may not move a push by more than 20 percent. A bigger jump knocks the pole over.
-        minibatch_start: int
-        for _epoch_index in range(optimization_epochs):
-            permutation: torch.Tensor = torch.randperm(rollout_length)
+        epoch_index: int
+        for epoch_index in range(optimization_epochs):
+            shuffled_order: torch.Tensor = torch.randperm(rollout_length)
+            minibatch_start: int
             for minibatch_start in range(0, rollout_length, minibatch_size):
-                minibatch_index: torch.Tensor = permutation[minibatch_start : minibatch_start + minibatch_size]
+                minibatch_index: torch.Tensor = shuffled_order[minibatch_start : minibatch_start + minibatch_size]
                 new_log_probability: torch.Tensor
-                entropy: torch.Tensor
-                new_log_probability, entropy, value = network.evaluate(
+                randomness: torch.Tensor
+                score_guess: torch.Tensor
+                new_log_probability, randomness, score_guess = network.evaluate(
                     observation_batch[minibatch_index],
                     action_batch[minibatch_index],
                 )
-                probability_ratio: torch.Tensor = (new_log_probability - old_log_probability[minibatch_index]).exp()
-                unclipped: torch.Tensor = probability_ratio * advantage_batch[minibatch_index]
-                clipped: torch.Tensor = probability_ratio.clamp(1.0 - clip_range, 1.0 + clip_range) * advantage_batch[minibatch_index]
-                surrogate: torch.Tensor = torch.min(unclipped, clipped)
-                value_loss: torch.Tensor = (value - return_batch[minibatch_index]).pow(2).mean()
-                # စုစုပေါင်းအမှားမှာ သုံးချက် ပါတယ်။
-                # ကူညီတဲ့ တွန်းချက်ကို ပိုလုပ်ရန်၊ ခန့်မှန်းဆုကို မှန်အောင်၊ အား အနည်းငယ် ကျပန်းကျန်အောင်။
-                # The total error has three parts.
-                # Make helpful pushes more likely, make the score guess accurate, and keep a little random force.
-                loss: torch.Tensor = -surrogate.mean() + VALUE_LOSS_COEFFICIENT * value_loss - entropy_coefficient * entropy.mean()
+                how_much_the_push_changed: torch.Tensor = (new_log_probability - old_log_probability[minibatch_index]).exp()
+                full_update: torch.Tensor = how_much_the_push_changed * advantage_batch[minibatch_index]
+                smallest_allowed: float = 1.0 - clip_range
+                largest_allowed: float = 1.0 + clip_range
+                limited_change: torch.Tensor = how_much_the_push_changed.clamp(smallest_allowed, largest_allowed)
+                limited_update: torch.Tensor = limited_change * advantage_batch[minibatch_index]
+                careful_update: torch.Tensor = torch.min(full_update, limited_update)
+                push_loss: torch.Tensor = -careful_update.mean()
+                score_error: torch.Tensor = (score_guess - return_batch[minibatch_index]).pow(2).mean()
+                score_loss: torch.Tensor = VALUE_LOSS_COEFFICIENT * score_error
+                keep_a_little_randomness: torch.Tensor = entropy_coefficient * randomness.mean()
+                loss: torch.Tensor = push_loss + score_loss - keep_a_little_randomness
                 optimizer.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(network.parameters(), GRADIENT_CLIP)
@@ -435,30 +505,18 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
                 environment.action_size,
             )
             print(f"saved {save_path}")
-            # အောက်က စတာနဲ့ ယိမ်းနေတာ နှစ်ခုလုံး စမ်းတယ်။ ယိမ်းကိုင်တာ ပျောက်ရင် အမှတ်မတက်ဘူး။
-            # Test both a hanging start and a lean. A lucky swing cannot replace a policy that can balance.
-            hanging_angles: np.ndarray
+            # အဆင့် ၄။ အောက်က စတာနဲ့ ယိမ်းနေတာ နှစ်ခုလုံး စမ်းတယ်။
+            # Step 4. Test both a hanging start and a lean. A lucky swing cannot replace a cart that can balance.
+            lean_score: float
+            score: float
             hanging_ended: bool
-            hanging_angles, _, hanging_ended = rollout_policy(
+            final_angle: float
+            lean_score, score, hanging_ended, final_angle = test_from_two_starts(
                 evaluation_environment,
                 network,
                 observation_mean,
                 observation_variance,
-                np.pi,
-                EVALUATION_HANG_SECONDS,
             )
-            lean_angles: np.ndarray
-            lean_angles, _, _ = rollout_policy(
-                evaluation_environment,
-                network,
-                observation_mean,
-                observation_variance,
-                EVALUATION_LEAN_ANGLE,
-                EVALUATION_LEAN_SECONDS,
-            )
-            score: float = upright_fraction(hanging_angles, EVALUATION_TAIL_SECONDS)
-            lean_score: float = upright_fraction(lean_angles, EVALUATION_TAIL_SECONDS)
-            final_angle: float = float(np.rad2deg(hanging_angles[-1])) if hanging_angles.size else float("nan")
             rank: float = LEAN_SCORE_WEIGHT * lean_score + HANG_SCORE_WEIGHT * score
             print(
                 f"eval    update {update_index:4d}  "
@@ -478,26 +536,15 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
     # နောက်ဆုံးကွန်ရက်က အကောင်းဆုံးအကဲဖြတ်ထက် ညံ့ရင် အကောင်းဆုံးကို ပြန်ထားတယ်။
     # If the last network scores below the best evaluation, restore that best one.
     if best is not None:
-        hanging_angles, _, _ended = rollout_policy(
+        final_lean_score: float
+        final_hang_score: float
+        final_lean_score, final_hang_score, _, _ = test_from_two_starts(
             evaluation_environment,
             network,
             observation_mean,
             observation_variance,
-            np.pi,
-            EVALUATION_HANG_SECONDS,
         )
-        lean_angles, _, _ = rollout_policy(
-            evaluation_environment,
-            network,
-            observation_mean,
-            observation_variance,
-            EVALUATION_LEAN_ANGLE,
-            EVALUATION_LEAN_SECONDS,
-        )
-        final_score: float = (
-            LEAN_SCORE_WEIGHT * upright_fraction(lean_angles, EVALUATION_TAIL_SECONDS)
-            + HANG_SCORE_WEIGHT * upright_fraction(hanging_angles, EVALUATION_TAIL_SECONDS)
-        )
+        final_score: float = LEAN_SCORE_WEIGHT * final_lean_score + HANG_SCORE_WEIGHT * final_hang_score
         if best["score"] > final_score:
             network.load_state_dict(best["network"])
             observation_mean = best["observation_mean"]

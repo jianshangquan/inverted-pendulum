@@ -49,19 +49,22 @@ def load_policy(checkpoint: Path | str) -> tuple[ActorCritic, np.ndarray, np.nda
     ဖိုင်မရှိရင် လေ့ကျင့်အရင်လုပ်ဖို့ ပြောပြီး ရပ်တယ်။
     A missing file stops the program and says to train before watching.
     """
-    checkpoint = Path(checkpoint).expanduser().resolve()
-    if not checkpoint.is_file():
-        raise SystemExit(f"no checkpoint at {checkpoint} — train first, then watch")
-    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-    network = ActorCritic(int(saved["obs_dim"]), int(saved["act_dim"]))
-    weights = saved["net"]
+    checkpoint_file: Path = Path(checkpoint).expanduser().resolve()
+    file_exists: bool = checkpoint_file.is_file()
+    if not file_exists:
+        raise SystemExit(f"no checkpoint at {checkpoint_file} — train first, then watch")
+    saved: dict = torch.load(checkpoint_file, map_location="cpu", weights_only=False)
+    observation_size: int = int(saved["obs_dim"])
+    action_size: int = int(saved["act_dim"])
+    network: ActorCritic = ActorCritic(observation_size, action_size)
+    weights: dict = saved["net"]
     # အဟောင်းဖိုင်က log_std လို့ သိမ်းထားတယ်။ အခုနာမည်ကို ပြန်ပြောင်းပေးတယ်။
     # Older files stored this weight as log_std. Rename it to the current name.
     if "log_std" in weights and "log_standard_deviation" not in weights:
         weights["log_standard_deviation"] = weights.pop("log_std")
     network.load_state_dict(weights)
     network.eval()
-    print(f"loaded {checkpoint}")
+    print(f"loaded {checkpoint_file}")
     observation_mean = np.asarray(saved["obs_mean"], dtype=np.float64)
     observation_variance = np.asarray(saved["obs_var"], dtype=np.float64)
     return network, observation_mean, observation_variance

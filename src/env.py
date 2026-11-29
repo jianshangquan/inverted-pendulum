@@ -134,13 +134,15 @@ class CartPoleEnv:
             if explore:
                 pole_angle += float(self.random_generator.uniform(-HANGING_ANGLE_NOISE, HANGING_ANGLE_NOISE))
         if cart_position is None:
-            cart_position = float(self.random_generator.uniform(-CART_POSITION_NOISE, CART_POSITION_NOISE)) if explore else 0.0
+            if explore:
+                cart_position = float(self.random_generator.uniform(-CART_POSITION_NOISE, CART_POSITION_NOISE))
+            else:
+                cart_position = 0.0
         if joint_velocity is None:
-            joint_velocity = (
-                self.random_generator.uniform(-JOINT_VELOCITY_NOISE, JOINT_VELOCITY_NOISE, size=2)
-                if explore
-                else np.zeros(2)
-            )
+            if explore:
+                joint_velocity = self.random_generator.uniform(-JOINT_VELOCITY_NOISE, JOINT_VELOCITY_NOISE, size=2)
+            else:
+                joint_velocity = np.zeros(2)
         self.data.qpos[0] = float(cart_position)
         self.data.qvel[:] = np.asarray(joint_velocity, dtype=np.float64)
         self.data.qpos[1] = float(pole_angle)
@@ -164,9 +166,9 @@ class CartPoleEnv:
         """
         # အမိန့်ကို -၁ နဲ့ ၁ ကြား ညှပ်ပြီး နယူတန်အဖြစ် ပြောင်းတယ်။
         # Clip the command to -1..1, then convert it to newtons.
-        command = float(
-            np.clip(np.asarray(action, dtype=np.float64).reshape(-1)[0], -ACTION_COMMAND_LIMIT, ACTION_COMMAND_LIMIT)
-        )
+        action_as_array: np.ndarray = np.asarray(action, dtype=np.float64).reshape(-1)
+        first_number: float = float(action_as_array[0])
+        command: float = float(np.clip(first_number, -ACTION_COMMAND_LIMIT, ACTION_COMMAND_LIMIT))
         self.data.ctrl[0] = command * self.force
         for _ in range(SUBSTEPS):
             # ကြည့်ရှုသူက တိုင်ကို ဆွဲနေရင် အဲဒီအားကို ရူပဗေဒအဆင့်တိုင်း ထည့်တယ်။
@@ -186,15 +188,15 @@ class CartPoleEnv:
         # Height alone paid the policy for whipping over the top. Multiplying by
         # how slowly the pole moves keeps the score near 0 until it is up and settling,
         # and near 1 only while it holds.
-        height = (np.cos(pole_angle) + 1.0) * 0.5
-        slow_factor = np.exp(-0.5 * (pole_rate / SLOW_POLE_RATE) ** 2)
-        reward = (
-            height * slow_factor
-            - CART_POSITION_COST * cart_position * cart_position
-            - COMMAND_COST * command * command
-        )
-        if abs(cart_position) > RAIL_LIMIT:
-            reward -= RAIL_PENALTY
+        height: float = (np.cos(pole_angle) + 1.0) * 0.5
+        slow_factor: float = float(np.exp(-0.5 * (pole_rate / SLOW_POLE_RATE) ** 2))
+        height_score: float = height * slow_factor
+        staying_near_center: float = CART_POSITION_COST * cart_position * cart_position
+        using_a_small_force: float = COMMAND_COST * command * command
+        reward: float = height_score - staying_near_center - using_a_small_force
+        cart_is_near_the_end: bool = abs(cart_position) > RAIL_LIMIT
+        if cart_is_near_the_end:
+            reward = reward - RAIL_PENALTY
 
         # အပေါ်နား ရောက်ဖူးပြီးမှ ပြုတ်ရင် အပိုင်းပြီးတယ်။
         # အပေါ်က ဆက်လွှဲနေရင် ဆုရနေမှာမို့ ဒီလိုပိတ်တယ်။

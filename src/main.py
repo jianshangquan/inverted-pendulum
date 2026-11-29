@@ -48,17 +48,21 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resume", type=Path, default=None, help="checkpoint to keep training")
     arguments: argparse.Namespace = parser.parse_args()
-    if arguments.watch or arguments.play is not None:
-        play(arguments.save if arguments.play is None else arguments.play)
-    elif arguments.check:
+    wants_a_window: bool = arguments.watch or arguments.play is not None
+    if wants_a_window:
+        saved_file: Path = arguments.save if arguments.play is None else arguments.play
+        play(saved_file)
+        return
+    if arguments.check:
         network: ActorCritic
         observation_mean: np.ndarray
         observation_variance: np.ndarray
         network, observation_mean, observation_variance = load_policy(arguments.save)
         passed: bool = check_policy(network, observation_mean, observation_variance)
-        raise SystemExit(0 if passed else 1)
-    else:
-        train(arguments.steps, arguments.save, arguments.seed, arguments.resume)
+        if passed:
+            raise SystemExit(0)
+        raise SystemExit(1)
+    train(arguments.steps, arguments.save, arguments.seed, arguments.resume)
 
 
 if __name__ == "__main__":
