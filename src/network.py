@@ -17,6 +17,9 @@ class ActorCritic(nn.Module):
             nn.Tanh(),
         )
         self.actor_mean = nn.Linear(HIDDEN_SIZE, ACTION_SIZE)
+        # Learn log(std), not std directly. std must stay positive, but a raw
+        # learned std parameter could become zero or negative. exp(log_std)
+        # always gives a valid positive std while still letting training adjust it.
         self.actor_log_std = nn.Parameter(torch.full((ACTION_SIZE,), INITIAL_LOG_STD))
         self.critic = nn.Linear(HIDDEN_SIZE, 1)
 
@@ -47,6 +50,9 @@ class ActorCritic(nn.Module):
         raw_action: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         action_mean, state_value = self(observation) # call the forward method
+        # Convert the learned log standard deviation into the actual standard
+        # deviation used by the Gaussian. This std is shared across states, then
+        # expanded to match the action_mean batch shape.
         action_standard_deviation = torch.exp(self.actor_log_std).expand_as(action_mean)
         # Build a Normal (Gaussian) policy around the predicted mean force.
         # Most samples land near action_mean; action_standard_deviation sets how wide the noise is.

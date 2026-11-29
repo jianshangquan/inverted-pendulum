@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MODEL_PATH = ROOT / "3d-model" / "cartpole.xml"
 OUTPUT_DIR = ROOT / "output"
 CHECKPOINT_PATH = OUTPUT_DIR / "cartpole.pt"
+TRAINING_PLOT_PATH = OUTPUT_DIR / "training-progress.png"
 
 SEED = 42
 TOTAL_TIMESTEPS = 2_000_000

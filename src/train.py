@@ -27,6 +27,7 @@ from config import (
     ROLLOUT_STEPS,
     SEED,
     TOTAL_TIMESTEPS,
+    TRAINING_PLOT_PATH,
     UPDATE_EPOCHS,
     VALUE_COEFFICIENT,
     WIDEN_TIMESTEPS,
@@ -34,6 +35,7 @@ from config import (
 from device import training_device as choose_training_device
 from env import CartPoleEnv, wrap
 from network import ActorCritic
+from training_plot import save_training_plot
 
 
 def calculate_gae(
@@ -137,10 +139,14 @@ def train(
 
     completed_control_steps = 0
     current_episode_reward = 0.0
+    finished_episode_steps: list[int] = []
     finished_episode_rewards: list[float] = []
+    evaluation_steps: list[int] = []
+    evaluation_scores: list[float] = []
     best_evaluation_score = float("-inf")
     best_network_weights = copy.deepcopy(network.state_dict())
     completed_ppo_updates = 0
+    training_plot_disabled = False
 
     def sample_start_angle(completed_steps: int) -> float:
         if completed_steps < BALANCE_TIMESTEPS:
@@ -188,12 +194,30 @@ def train(
                 f"evaluation_score={best_evaluation_score:.3f} path={checkpoint_path}"
             )
 
+    def maybe_save_training_plot() -> None:
+        nonlocal training_plot_disabled
+        if training_plot_disabled:
+            return
+        try:
+            save_training_plot(
+                finished_episode_steps,
+                finished_episode_rewards,
+                evaluation_steps,
+                evaluation_scores,
+            )
+        except ImportError as error:
+            training_plot_disabled = True
+            print(f"training_plot_skipped install_matplotlib={error}")
+        except Exception as error:
+            training_plot_disabled = True
+            print(f"training_plot_disabled error={error}")
+
     environment.reset(pole_angle=sample_start_angle(completed_control_steps))
     observation: np.ndarray = environment.get_observation()
     print(
         f"cart-pole PPO force±{environment.force_limit:.0f}N "
         f"control={CONTROL_TIMESTEP:.3f}s "
-        f"steps={total_timesteps} device={selected_device}"
+        f"steps={total_timesteps} device={selected_device} plot={TRAINING_PLOT_PATH}"
     )
 
     while completed_control_steps < total_timesteps:
@@ -239,6 +263,7 @@ def train(
             completed_control_steps += 1
 
             if episode_finished:
+                finished_episode_steps.append(completed_control_steps)
                 finished_episode_rewards.append(current_episode_reward)
                 average_recent_reward = float(np.mean(finished_episode_rewards[-20:]))
                 print(
@@ -315,7 +340,10 @@ def train(
                 f"evaluation_from_downward total_steps={completed_control_steps} "
                 f"score={evaluation_score:.3f}"
             )
+            evaluation_steps.append(completed_control_steps)
+            evaluation_scores.append(evaluation_score)
             maybe_update_best(evaluation_score)
+        maybe_save_training_plot()
 
     network.load_state_dict(best_network_weights)
     save_checkpoint(checkpoint_path, network)
