@@ -2,16 +2,16 @@
 
 # On macOS the viewer has to be started with mjpython.
 train:
-	PYTHONUNBUFFERED=1 mjpython src/train.py
+	PYTHONUNBUFFERED=1 mjpython src/main.py
 
 resume:
-	PYTHONUNBUFFERED=1 mjpython src/train.py --resume output/cartpole.pt
+	PYTHONUNBUFFERED=1 mjpython src/main.py --resume output/cartpole.pt
 
 watch:
-	mjpython src/train.py --watch
+	mjpython src/main.py --watch
 
 play:
-	mjpython src/train.py --play output/cartpole.pt
+	mjpython src/main.py --play output/cartpole.pt
 
 check:
-	python3 src/train.py --check
+	python3 src/main.py --check

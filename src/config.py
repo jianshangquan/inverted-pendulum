@@ -96,7 +96,7 @@ LOG_STANDARD_DEVIATION_MAXIMUM: float = 0.5
 NORMALIZED_OBSERVATION_LIMIT: float = 10.0
 # ကွဲပြားမှု သုညနီးရင် ညှိဖို့ ပေါင်းတဲ့ ကိန်းငယ်။
 # Small number added under the square root so a near-zero variance does not break normalization.
-NORMALIZED_OBSERVATION_EPSILON: float = 1e-8
+NORMALIZED_OBSERVATION_EPSILON: float = 0.00000001
 
 # ပထမ လေ့ကျင့်အဆင့်အရေအတွက်။ တိုင်ကို အပေါ်နားက စပြီး ကိုင်တတ်အောင် လေ့ကျင့်တယ်။
 # First training steps. Episodes start near upright so the policy learns to hold.
@@ -128,21 +128,25 @@ TRAINING_CART_VELOCITY_SPREAD: float = 0.3
 TRAINING_STEPS: int = 1_000_000
 # Adam သင်ယူနှုန်း။ ကွန်ရက်အလေးချိန် ဘယ်လောက်မြန်မြန် ပြင်မလဲ။
 # Adam learning rate. How fast the network weights change.
-LEARNING_RATE: float = 3e-4
-# အခြေအနေ ပျမ်းမျှနဲ့ ကွဲပြားမှု စတင်ရေတွက်ချက်။ အစောပိုင်း စာရင်းအင်း မလွန်ကဲအောင်။
-# Starting count for the observation mean and variance, so early stats stay mild.
-INITIAL_OBSERVATION_COUNT: float = 1e-4
+LEARNING_RATE: float = 0.0003
+# ပျမ်းမျှ ၀ နဲ့ ကွဲလွဲမှု ၁ ရဲ့ အလေးချိန်။ ၀.၀၀၀၁ က နမူနာတစ်ခုရဲ့ အစိတ်အပိုင်းလေးပဲ။
+# Weight of the starting mean 0 and variance 1. 0.0001 is a tiny fraction of one sample.
+# ပထမ rollout ၄၀၉၆ ဆင့်က ဒီခန့်မှန်းချက်ကို ချက်ချင်း အစားထိုးတယ်။ အကြီးထားရင် ကွဲလွဲမှု ၁ က ကြာကြာ ကျန်နေမယ်။
+# The first rollout of 4096 steps replaces that guess at once. A large count would keep the fake variance of 1 for a long time.
+INITIAL_OBSERVATION_COUNT: float = 0.0001
 # ဆက်လေ့ကျင့်တဲ့အခါ စာရင်းအင်းကို မပြန်စဘဲ ဒီအရေအတွက်နဲ့ ဆက်တယ်။
 # Count used when resuming, so the running stats are not reset.
-RESUME_OBSERVATION_COUNT: float = 1e6
+RESUME_OBSERVATION_COUNT: float = 1_000_000
 # PPO မွမ်းမံမှုတစ်ခါအတွက် စုဆောင်းမယ့် အဆင့်အရေအတွက်။
 # Steps collected before one PPO update.
 ROLLOUT_SIZE: int = 4096
 # နောင်ဆုကို လျှော့တွက်တဲ့ ဂမ်မာ။ ၁ နီးလေ နောက်ပိုင်းဆုကို ပိုအလေးထားလေ။
 # Discount gamma. Closer to 1 puts more weight on later reward.
 DISCOUNT: float = 0.995
-# အားသာချက် ခန့်မှန်း GAE ရဲ့ lambda။ ဘက်လိုက်မှုနဲ့ ကွဲပြားမှု ချိန်ညှိတယ်။
-# GAE lambda. Balances bias and variance in the advantage estimate.
+# အားသာချက် ခန့်မှန်း GAE ရဲ့ lambda။ နောက်ဆုက အရင်အားကို ဘယ်လောက်အထိ အသိအမှတ်ပြုမလဲ။
+# GAE lambda. How far a later reward may take credit for the force that came before it.
+# ၀.၉၅ က PPO ပုံမှန်တန်ဖိုး။ ၁ နီးလို့ လွှဲတင်မှုက အမှတ်ရတယ်။ ၁ ဆိုရင် ၁၅ စက္ကန့်တစ်ပိုင်းလုံးရဲ့ ဆူညံမှုပါ ဝင်မယ်။
+# 0.95 is the usual PPO value. Near 1, so the swing-up gets credit. At 1, noise from the whole 15-second episode would count.
 GAE_LAMBDA: float = 0.95
 # စုဆောင်းထားတဲ့ အချက်အလက်ကို ပြန်သင်မယ့် အကြိမ်အရေအတွက်။
 # Passes over the collected rollout for each update.
@@ -153,8 +157,10 @@ MINIBATCH_SIZE: int = 256
 # PPO မူဝါဒအချိုးကို ညှပ်တဲ့ အကွာအဝေး။ မူဝါဒ တစ်ခါတည်း ကြီးကြီးမပြောင်းအောင်။
 # PPO clip range. Limits how far the policy can move in one update.
 CLIP_RANGE: float = 0.2
-# ရှာဖွေမှု ဆူညံမှုဆု အလေးချိန်။ ကြီးရင် အားကျပန်းများပြီး တိုင် အပေါ်က ပြုတ်လွယ်တယ်။
-# Weight on action-noise reward. A larger value keeps the force random and knocks the pole off the top.
+# အားကျပန်းထားမှုအတွက် ဆုအလေးချိန်။ ၀.၀၀၁ က သေးတယ်။ အောက်ခြေမှာ လွှဲစဖို့ အနည်းငယ် ကျပန်းကျန်တယ်။
+# Weight of the bonus for a slightly random force. 0.001 is small, so a little noise remains to start the swing from the bottom.
+# ပိုကြီးရင် တိုင် အပေါ်ရောက်ပြီးမှလည်း အားကျပန်းနေပြီး ပြုတ်ကျတယ်။
+# A larger value keeps the force random after the pole is up and knocks it over.
 ENTROPY_COEFFICIENT: float = 0.001
 # တန်ဖိုးကွန်ရက် အမှားကို စုစုပေါင်းရှုံးမှုထဲ ထည့်တဲ့ အလေးချိန်။
 # Weight of the value-network error in the total loss.
@@ -167,7 +173,7 @@ GRADIENT_CLIP: float = 0.5
 RECENT_EPISODE_COUNT: int = 20
 # အားသာချက် ပုံမှန်ပြုတဲ့အခါ သုညနဲ့ မစားအောင် ပေါင်းတဲ့ ကိန်း။
 # Small number added when normalizing advantages so a zero spread does not divide.
-ADVANTAGE_EPSILON: float = 1e-8
+ADVANTAGE_EPSILON: float = 0.00000001
 # မွမ်းမံမှု ဘယ်နှစ်ခါတိုင်း checkpoint သိမ်းပြီး အကဲဖြတ်မလဲ။
 # Updates between saving the checkpoint and running an evaluation.
 SAVE_INTERVAL: int = 10

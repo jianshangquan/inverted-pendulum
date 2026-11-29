@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from config import ACTION_COMMAND_LIMIT, NORMALIZED_OBSERVATION_EPSILON, NORMALIZED_OBSERVATION_LIMIT
-from policy.network import ActorCritic
+from network import ActorCritic
 
 
 def normalize(observation: np.ndarray, mean: np.ndarray, variance: np.ndarray) -> np.ndarray:

@@ -81,7 +81,7 @@ class CartPoleEnv:
         """
         self.model = mujoco.MjModel.from_xml_path(str(xml_path))
         self.data = mujoco.MjData(self.model)
-        if abs(float(self.model.opt.timestep) - PHYSICS_TIMESTEP) > 1e-9:
+        if abs(float(self.model.opt.timestep) - PHYSICS_TIMESTEP) > 0.000000001:
             raise RuntimeError(f"model timestep is {self.model.opt.timestep}, expected {PHYSICS_TIMESTEP}")
         if self.model.nu != 1:
             raise RuntimeError(f"expected 1 actuator, model has {self.model.nu}")

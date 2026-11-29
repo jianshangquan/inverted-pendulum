@@ -33,7 +33,9 @@ from config import (
     UPRIGHT_HOLD_SECONDS,
 )
 from env import CartPoleEnv, wrap
-from policy import ActorCritic, deterministic_action, load_policy
+from action import deterministic_action
+from checkpoint import load_policy
+from network import ActorCritic
 
 
 def _viewer_available() -> bool:
@@ -191,7 +193,7 @@ def preview_policy(
                     time.sleep(remaining)
     except Exception as error:
         print(error)
-        print("Start training with: mjpython src/train.py")
+        print("Start training with: mjpython src/main.py")
     finally:
         network.train()
 

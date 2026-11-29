@@ -1,9 +1,9 @@
 """PPO နဲ့ လှည်း-တိုင်ကို လေ့ကျင့်တယ်။
 Train a cart-pole inverted pendulum with PPO.
 
-မြင်ကွင်းက 3d-model/cartpole.xml။ လှည်း-တိုင်က env.py၊ ကွန်ရက်က policy/၊ ပြန်ကြည့်တာက play.py။
+မြင်ကွင်းက 3d-model/cartpole.xml။ လှည်း-တိုင်က env.py၊ ကွန်ရက်က network.py၊ ပြန်ကြည့်တာက play.py။
 The scene is 3d-model/cartpole.xml. The cart-pole lives in env.py, the network
-in policy/, and playback in play.py.
+in network.py, and playback in play.py.
 
 အပိုင်းတိုင်း တိုင်က အောက်က စတယ်။ မူဝါဒက အပေါ်တင်ပြီး ကိုင်ထားတဲ့ လှည်းအားကို သင်တယ်။
 Every episode starts with the pole hanging straight down. The policy learns a
@@ -21,9 +21,9 @@ widens the starting angle until every episode begins hanging down.
 The checkpoint is output/cartpole.pt. Training prints to the terminal.
 Playback opens the MuJoCo viewer:
 
-    python3 src/train.py
-    mjpython src/train.py --watch
-    python3 src/train.py --check
+    python3 src/main.py
+    mjpython src/main.py --watch
+    python3 src/main.py --check
 
 macOS မှာ ပြတင်းကို mjpython နဲ့ ဖွင့်ရတယ်။ python3 နဲ့ မရဘူး။
 On macOS the viewer has to be started with mjpython, not python3.
@@ -31,7 +31,6 @@ On macOS the viewer has to be started with mjpython, not python3.
 
 from __future__ import annotations
 
-import argparse
 import copy
 from pathlib import Path
 from typing import TypedDict
@@ -45,7 +44,6 @@ from config import (
     BALANCE_ANGLE_SPREAD,
     BALANCE_POLE_RATE_SPREAD,
     BALANCE_STEPS,
-    CHECKPOINT_PATH,
     CLIP_RANGE,
     CONTROL_TIMESTEP,
     DISCOUNT,
@@ -74,13 +72,15 @@ from config import (
     SAVE_INTERVAL,
     TRAINING_CART_POSITION_SPREAD,
     TRAINING_CART_VELOCITY_SPREAD,
-    TRAINING_STEPS,
     VALUE_LOSS_COEFFICIENT,
     WIDEN_STEPS,
 )
+from device import training_device
 from env import CartPoleEnv
-from play import check_policy, play, preview_policy, rollout_policy, upright_fraction
-from policy import ActorCritic, load_policy, normalize, save_checkpoint
+from play import preview_policy, rollout_policy, upright_fraction
+from action import normalize
+from checkpoint import load_policy, save_checkpoint
+from network import ActorCritic
 
 
 def _running_stats_update(
@@ -92,15 +92,15 @@ def _running_stats_update(
     """အခြေအနေ ပျမ်းမျှနဲ့ ကွဲလွဲမှုကို အသစ်တွေနဲ့ ပေါင်းတယ်။
     Fold a new batch of observations into the running mean and variance.
     """
-    batch_mean = batch.mean(axis=0)
-    batch_variance = batch.var(axis=0)
-    batch_count = batch.shape[0]
-    delta = batch_mean - mean
-    total = count + batch_count
-    new_mean = mean + delta * batch_count / total
-    existing_sum_of_squares = variance * count
-    batch_sum_of_squares = batch_variance * batch_count
-    combined_sum_of_squares = existing_sum_of_squares + batch_sum_of_squares + delta**2 * count * batch_count / total
+    batch_mean: np.ndarray = batch.mean(axis=0)
+    batch_variance: np.ndarray = batch.var(axis=0)
+    batch_count: int = batch.shape[0]
+    delta: np.ndarray = batch_mean - mean
+    total: float = count + batch_count
+    new_mean: np.ndarray = mean + delta * batch_count / total
+    existing_sum_of_squares: np.ndarray = variance * count
+    batch_sum_of_squares: np.ndarray = batch_variance * batch_count
+    combined_sum_of_squares: np.ndarray = existing_sum_of_squares + batch_sum_of_squares + delta**2 * count * batch_count / total
     return new_mean, combined_sum_of_squares / total, total
 
 
@@ -128,23 +128,25 @@ def sample_start(random_generator: np.random.Generator, completed_steps: int) ->
     Early episodes start near upright. During widening, some still start there
     while the rest spread toward hanging. After that, every episode starts down.
     """
-    practicing_hold = completed_steps < BALANCE_STEPS or (
+    practicing_hold: bool = completed_steps < BALANCE_STEPS or (
         completed_steps < BALANCE_STEPS + WIDEN_STEPS and random_generator.random() < HOLD_PRACTICE_PROBABILITY
     )
+    pole_angle: float
+    pole_rate: float
     if practicing_hold:
         pole_angle = float(random_generator.uniform(-BALANCE_ANGLE_SPREAD, BALANCE_ANGLE_SPREAD))
         pole_rate = float(random_generator.uniform(-BALANCE_POLE_RATE_SPREAD, BALANCE_POLE_RATE_SPREAD))
     elif completed_steps < BALANCE_STEPS + WIDEN_STEPS:
-        blend = (completed_steps - BALANCE_STEPS) / WIDEN_STEPS
-        spread = BALANCE_ANGLE_SPREAD + blend * (np.pi - BALANCE_ANGLE_SPREAD)
+        blend: float = (completed_steps - BALANCE_STEPS) / WIDEN_STEPS
+        spread: float = BALANCE_ANGLE_SPREAD + blend * (np.pi - BALANCE_ANGLE_SPREAD)
         pole_angle = float(random_generator.uniform(-spread, spread))
         pole_rate = float(random_generator.uniform(-BALANCE_POLE_RATE_SPREAD, BALANCE_POLE_RATE_SPREAD))
     else:
         pole_angle = float(np.pi + random_generator.uniform(-HANGING_ANGLE_NOISE, HANGING_ANGLE_NOISE))
         pole_rate = float(random_generator.uniform(-HANGING_POLE_RATE_SPREAD, HANGING_POLE_RATE_SPREAD))
-    cart_position = float(random_generator.uniform(-TRAINING_CART_POSITION_SPREAD, TRAINING_CART_POSITION_SPREAD))
-    cart_velocity = float(random_generator.uniform(-TRAINING_CART_VELOCITY_SPREAD, TRAINING_CART_VELOCITY_SPREAD))
-    joint_velocity = np.array([cart_velocity, pole_rate], dtype=np.float64)
+    cart_position: float = float(random_generator.uniform(-TRAINING_CART_POSITION_SPREAD, TRAINING_CART_POSITION_SPREAD))
+    cart_velocity: float = float(random_generator.uniform(-TRAINING_CART_VELOCITY_SPREAD, TRAINING_CART_VELOCITY_SPREAD))
+    joint_velocity: np.ndarray = np.array([cart_velocity, pole_rate], dtype=np.float64)
     return pole_angle, cart_position, joint_velocity
 
 
@@ -163,48 +165,79 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
     """PPO လေ့ကျင့်မှုတစ်ခုလုံး။ ပြီးရင် မော်ဒယ်ကို သိမ်းတယ်။
     Run one PPO training session and save the checkpoint.
     """
-    environment = CartPoleEnv(seed=seed)
-    evaluation_environment = CartPoleEnv(seed=seed + 1)
+    environment: CartPoleEnv = CartPoleEnv(seed=seed)
+    evaluation_environment: CartPoleEnv = CartPoleEnv(seed=seed + 1)
     # torch.manual_seed(seed) fixes PyTorch's random number generator so the same --seed produces the same training run.
     torch.manual_seed(seed)
-    device = torch.device("cpu")
-    network = ActorCritic(environment.observation_size, environment.action_size).to(device)
-    optimizer = torch.optim.Adam(network.parameters(), lr=LEARNING_RATE)
+    device: torch.device = training_device()
+    # Create the actor-critic network and its optimizer.
+    network: ActorCritic = ActorCritic(environment.observation_size, environment.action_size).to(device)
+    optimizer: torch.optim.Adam = torch.optim.Adam(network.parameters(), lr=LEARNING_RATE)
 
-    observation_mean = np.zeros(environment.observation_size, dtype=np.float64)
-    observation_variance = np.ones(environment.observation_size, dtype=np.float64)
-    observation_count = INITIAL_OBSERVATION_COUNT
+    # observation_mean: [0. 0. 0. 0. 0.]
+    observation_mean: np.ndarray = np.zeros(environment.observation_size, dtype=np.float64)
+    # observation_variance: [1, 1, 1, 1, 1]
+    observation_variance: np.ndarray = np.ones(environment.observation_size, dtype=np.float64)
+    observation_count: float = INITIAL_OBSERVATION_COUNT
     # ဆက်လေ့ကျင့်ရင် သိမ်းထားတဲ့ ကွန်ရက်နဲ့ အခြေအနေစာရင်းကို ပြန်ယူတယ်။
     # Resume loads the saved network and its observation statistics.
     if resume is not None:
+        saved_network: ActorCritic
         saved_network, observation_mean, observation_variance = load_policy(resume)
+        # state_dict က သရုပ်ဆောင်၊ တန်ဖိုးကွန်ရက်၊ log_standard_deviation အလေးချိန်တွေ။ ဖိုင်ထဲ "net" ကနေ လာတယ်။
+        # state_dict holds the actor, critic, and log_standard_deviation weights. They were saved under "net".
         network.load_state_dict(saved_network.state_dict())
         observation_count = RESUME_OBSERVATION_COUNT
         network.train()
 
-    rollout_size = ROLLOUT_SIZE
-    discount = DISCOUNT
-    gae_lambda = GAE_LAMBDA
-    optimization_epochs = OPTIMIZATION_EPOCHS
-    minibatch_size = MINIBATCH_SIZE
-    clip_range = CLIP_RANGE
+    # မူဝါဒကို တစ်ခါ ပြင်ခင် ကစားပြီး မှတ်ထားမယ့် ထိန်းချုပ်အဆင့်။ ၄၀၉၆ ဆင့်က ၈၂ စက္ကန့်ခန့်။
+    # Control steps played and recorded before one policy update. 4096 steps is about 82 seconds.
+    rollout_size: int = ROLLOUT_SIZE
+    # နောင်ဆုကို အဆင့်တိုင်း ၀.၉၉၅ နဲ့ လျှော့တယ်။ ၁ နီးလို့ စက္ကန့်အတော်ကြာတဲ့ ကိုင်ထားမှုကို မှတ်မိတယ်။
+    # Each later reward is multiplied by 0.995. Near 1, so holding for several seconds still counts.
+    discount: float = DISCOUNT
+    # အားသာချက်ကို ချက်ချင်းဆုနဲ့ နောက်ထပ်ဆုတွေ ပေါင်းပြီး ခန့်မှန်းတယ်။
+    # Mixes the immediate reward with later rewards when estimating how good an action was.
+    gae_lambda: float = GAE_LAMBDA
+    # စုထားတဲ့ ၄၀၉၆ ဆင့်ကို မူဝါဒတစ်ခါ ပြင်တိုင်း ၄ ကြိမ် ပြန်သုံးတယ်။
+    # The collected 4096 steps are reused 4 times for each policy update.
+    optimization_epochs: int = OPTIMIZATION_EPOCHS
+    # ၄၀၉၆ ဆင့်ကို တစ်ခါ ၂၅၆ ဆင့်စီ ခွဲပြီး အလေးချိန်ကို ပြင်တယ်။
+    # Each of those passes updates the weights on 256 steps at a time.
+    minibatch_size: int = MINIBATCH_SIZE
+    # အားအသစ်က အဟောင်းထက် ၂၀ ရာခိုင်နှုန်းထက် ပိုမပြောင်းအောင် ညှပ်တယ်။
+    # Keeps a new action probability within 20 percent of the one that collected the step.
+    clip_range: float = CLIP_RANGE
     # ကျပန်းအား ကြီးရင် တိုင် အပေါ်ရောက်တာနဲ့ ပြန်ပြုတ်တယ်။ ဒါကြောင့် ဒီဆုက သေးတယ်။
     # A large entropy bonus keeps the cart force noisy, and a noisy force
     # knocks the pole off the top as soon as it arrives.
-    entropy_coefficient = ENTROPY_COEFFICIENT
+    entropy_coefficient: float = ENTROPY_COEFFICIENT
 
-    completed_steps = 0
+    # ဒီအပြေးမှာ ကုန်သွားတဲ့ ထိန်းချုပ်အဆင့်။ ၀ ကနေ ပြန်ရေတယ်၊ ဆက်လေ့ကျင့်ရင်လည်း သင်ရိုး အစက ပြန်စတယ်။
+    # Control steps finished in this run. It starts at 0, so resume also restarts the schedule.
+    completed_steps: int = 0
+    # အခု သင်ရိုးအမည်။ အပေါ်နား၊ ကျယ်နေ၊ ဒါမှမဟုတ် အောက်က စ။ ပြောင်းမှ ပုံနှိပ်တယ်။
+    # Name of the current schedule. Near upright, widening, or hanging down. Printed only when it changes.
     phase: str | None = None
 
     def begin_episode() -> np.ndarray:
         """အပိုင်းသစ် စပြီး အစအခြေအနေကို ပြန်ပေးတယ်။ အဆင့်ပြောင်းရင် ပုံနှိပ်တယ်။
         Start one episode and return its first observation. Print when the phase changes.
         """
+        # phase ကို ဒီအထဲမှာ အသစ်မဆောက်ဘူး။ train ထဲက phase ကို ပြင်တယ်။ မရှိရင် အမည်ကို အပိုင်းတိုင်း ထပ်ပုံနှိပ်မယ်။
+        # Do not create a new phase here. Update the phase in train. Without this, the name would print on every episode.
         nonlocal phase
-        next_phase = schedule_name(completed_steps)
+        # ဒီအဆင့်အရေအတွက်အတွက် သင်ရိုးအမည်။ အရင်အမည်နဲ့ မတူမှ ပုံနှိပ်တယ်။
+        # Schedule name for the current step count. Printed only when it differs from the last one.
+        next_phase: str = schedule_name(completed_steps)
         if next_phase != phase:
             phase = next_phase
             print(f"episodes start {phase}")
+        # သင်ရိုးက ရွေးတဲ့ တိုင်ထောင့်၊ လှည်းတည်နေရာ၊ အဆစ်နှုန်း။ explore=False က နောက်ထပ်ဆူညံမှု မထပ်ထည့်ဘူး။
+        # Pole angle, cart position, and joint rates chosen by the schedule. explore=False adds no extra noise.
+        pole_angle: float
+        cart_position: float
+        joint_velocity: np.ndarray
         pole_angle, cart_position, joint_velocity = sample_start(environment.random_generator, completed_steps)
         return environment.reset(
             pole_angle=pole_angle,
@@ -213,53 +246,72 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
             explore=False,
         )
 
-    observation = begin_episode()
-    episode_return = 0.0
-    episode_length = 0
+    # ကွန်ရက် အခု မြင်နေတဲ့ အခြေအနေငါးခု။ အပိုင်းသစ်တစ်ခုက စတယ်။
+    # The five values the network sees now. The first episode starts here.
+    observation: np.ndarray = begin_episode()
+    # မပြီးသေးတဲ့ အပိုင်းရဲ့ ဆုစုစုပေါင်းနဲ့ အဆင့်အရေအတွက်။ ပြီးရင် ၀ ပြန်တင်တယ်။
+    # Reward total and step count of the episode still running. Both return to 0 when it ends.
+    episode_return: float = 0.0
+    episode_length: int = 0
+    # ပြီးသွားတဲ့ အပိုင်းတွေရဲ့ (ဆု, အရှည်)။ ပုံနှိပ်တဲ့ ပျမ်းမျှက နောက်ဆုံး ၂၀ ခု။
+    # Finished episodes as (reward, length). The printed average uses the last 20.
     finished_returns: list[tuple[float, int]] = []
-    update_index = 0
+    # PPO ပြင်ဆင်မှု အရေအတွက်။ ၁၀ ကြိမ်တိုင်း သိမ်းတယ်၊ ၅၀ ကြိမ်တိုင်း ပြတင်းပြတယ်။
+    # Number of PPO updates. The checkpoint is saved every 10, and the viewer opens every 50.
+    update_index: int = 0
+    # အကဲဖြတ်အမှတ် အမြင့်ဆုံး မူဝါဒ။ လေ့ကျင့်မှုအဆုံးမှာ နောက်ဆုံးမူဝါဒက ညံ့ရင် ဒီဟာကို ပြန်ထားတယ်။
+    # Highest-scoring policy from evaluation. Restored at the end if the last policy scores lower.
     best: _Best | None = None
 
     print(
         f"cart-pole PPO  observation {environment.observation_size}  force ±{environment.force:.0f} N  "
-        f"control {CONTROL_TIMESTEP:.3f} s  steps {steps}"
+        f"control {CONTROL_TIMESTEP:.3f} s  steps {steps}  device {device}"
     )
 
     while completed_steps < steps:
-        rollout_length = min(rollout_size, steps - completed_steps)
-        raw_observation_buffer = np.zeros((rollout_length, environment.observation_size), dtype=np.float64)
-        normalized_observation_buffer = np.zeros((rollout_length, environment.observation_size), dtype=np.float32)
-        action_buffer = np.zeros((rollout_length, environment.action_size), dtype=np.float32)
-        log_probability_buffer = np.zeros(rollout_length, dtype=np.float32)
-        reward_buffer = np.zeros(rollout_length, dtype=np.float32)
-        value_buffer = np.zeros(rollout_length, dtype=np.float32)
-        next_value_buffer = np.zeros(rollout_length, dtype=np.float32)
-        termination_buffer = np.zeros(rollout_length, dtype=np.float32)
-        height_buffer = np.zeros(rollout_length, dtype=np.float32)
-        held_buffer = np.zeros(rollout_length, dtype=np.float32)
+        rollout_length: int = min(rollout_size, steps - completed_steps)
+        raw_observation_buffer: np.ndarray = np.zeros((rollout_length, environment.observation_size), dtype=np.float64)
+        normalized_observation_buffer: np.ndarray = np.zeros((rollout_length, environment.observation_size), dtype=np.float32)
+        action_buffer: np.ndarray = np.zeros((rollout_length, environment.action_size), dtype=np.float32)
+        log_probability_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
+        reward_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
+        value_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
+        next_value_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
+        termination_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
+        height_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
+        held_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
 
         # မူဝါဒနဲ့ ကစား၊ အခြေအနေ၊ လုပ်ဆောင်ချက်၊ ဆုကို မှတ်ထားတယ်။
         # Play the policy and record observations, actions, and rewards.
+        time_index: int
         for time_index in range(rollout_length):
             raw_observation_buffer[time_index] = observation
-            normalized_observation = normalize(observation, observation_mean, observation_variance)
-            observation_tensor = torch.as_tensor(normalized_observation, device=device).unsqueeze(0)
+            normalized_observation: np.ndarray = normalize(observation, observation_mean, observation_variance)
+            observation_tensor: torch.Tensor = torch.as_tensor(normalized_observation, device=device).unsqueeze(0)
+            action_mean: torch.Tensor
+            value: torch.Tensor
             with torch.no_grad():
                 action_mean, value = network.forward(observation_tensor)
-                action_distribution = network._dist(action_mean)
-                sampled_action = action_distribution.sample()
-                log_probability = action_distribution.log_prob(sampled_action).sum(-1)
-            raw_action = sampled_action.squeeze(0).cpu().numpy()
-            applied_action = np.clip(raw_action, -1.0, 1.0)
+                action_distribution: torch.distributions.Normal = network._dist(action_mean)
+                sampled_action: torch.Tensor = action_distribution.sample()
+                log_probability: torch.Tensor = action_distribution.log_prob(sampled_action).sum(-1)
+            raw_action: np.ndarray = sampled_action.squeeze(0).cpu().numpy()
+            applied_action: np.ndarray = np.clip(raw_action, -1.0, 1.0)
+            next_observation: np.ndarray
+            reward: float
+            terminated: bool
+            truncated: bool
+            info: dict[str, float]
             next_observation, reward, terminated, truncated, info = environment.step(applied_action)
+            next_value: float
             with torch.no_grad():
                 # ပြုတ်ကျလို့ ပြီးရင် နောက်တန်ဖိုး ၀။ အချိန်ကုန်ရုံဆို နောက်အခြေအနေတန်ဖိုးကို သုံးတယ်။
                 # A fall ends the future, so the next value is 0. A timeout still uses the next state's value.
                 if terminated:
                     next_value = 0.0
                 else:
-                    next_normalized_observation = normalize(next_observation, observation_mean, observation_variance)
-                    next_observation_tensor = torch.as_tensor(next_normalized_observation, device=device).unsqueeze(0)
+                    next_normalized_observation: np.ndarray = normalize(next_observation, observation_mean, observation_variance)
+                    next_observation_tensor: torch.Tensor = torch.as_tensor(next_normalized_observation, device=device).unsqueeze(0)
                     next_value = float(network.forward(next_observation_tensor)[1].item())
 
             normalized_observation_buffer[time_index] = normalized_observation
@@ -287,42 +339,45 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         )
         # နောက်ပြန်လျှောက်ပြီး အားသာချက်ကို တွက်တယ်။ ပြီးရင် ပျမ်းမျှ ၀ ဖြစ်အောင် ညှိတယ်။
         # Walk backward to compute advantages, then center them at mean 0.
-        advantages = np.zeros(rollout_length, dtype=np.float32)
-        last_advantage = 0.0
+        advantages: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
+        last_advantage: float = 0.0
         for time_index in range(rollout_length - 1, -1, -1):
-            temporal_difference = (
+            temporal_difference: float = (
                 reward_buffer[time_index]
                 + discount * next_value_buffer[time_index]
                 - value_buffer[time_index]
             )
             last_advantage = temporal_difference + discount * gae_lambda * (1.0 - termination_buffer[time_index]) * last_advantage
             advantages[time_index] = last_advantage
-        returns = advantages + value_buffer
+        returns: np.ndarray = advantages + value_buffer
         advantages = (advantages - advantages.mean()) / (advantages.std() + ADVANTAGE_EPSILON)
 
-        observation_batch = torch.as_tensor(normalized_observation_buffer, device=device)
-        action_batch = torch.as_tensor(action_buffer, device=device)
-        old_log_probability = torch.as_tensor(log_probability_buffer, device=device)
-        advantage_batch = torch.as_tensor(advantages, device=device)
-        return_batch = torch.as_tensor(returns, device=device)
+        observation_batch: torch.Tensor = torch.as_tensor(normalized_observation_buffer, device=device)
+        action_batch: torch.Tensor = torch.as_tensor(action_buffer, device=device)
+        old_log_probability: torch.Tensor = torch.as_tensor(log_probability_buffer, device=device)
+        advantage_batch: torch.Tensor = torch.as_tensor(advantages, device=device)
+        return_batch: torch.Tensor = torch.as_tensor(returns, device=device)
 
         # မူဝါဒကို ဖြည်းဖြည်းပဲ ပြင်တယ်။ အဟောင်းနဲ့ အသစ် ဖြစ်နိုင်ခြေကွာလွန်းရင် ညှပ်တယ်။
         # Update the policy in small steps. Clip the update when the new action
         # probability moves too far from the one that collected the rollout.
-        for _ in range(optimization_epochs):
-            permutation = torch.randperm(rollout_length)
+        minibatch_start: int
+        for _epoch_index in range(optimization_epochs):
+            permutation: torch.Tensor = torch.randperm(rollout_length)
             for minibatch_start in range(0, rollout_length, minibatch_size):
-                minibatch_index = permutation[minibatch_start : minibatch_start + minibatch_size]
+                minibatch_index: torch.Tensor = permutation[minibatch_start : minibatch_start + minibatch_size]
+                new_log_probability: torch.Tensor
+                entropy: torch.Tensor
                 new_log_probability, entropy, value = network.evaluate(
                     observation_batch[minibatch_index],
                     action_batch[minibatch_index],
                 )
-                probability_ratio = (new_log_probability - old_log_probability[minibatch_index]).exp()
-                unclipped = probability_ratio * advantage_batch[minibatch_index]
-                clipped = probability_ratio.clamp(1.0 - clip_range, 1.0 + clip_range) * advantage_batch[minibatch_index]
-                surrogate = torch.min(unclipped, clipped)
-                value_loss = (value - return_batch[minibatch_index]).pow(2).mean()
-                loss = -surrogate.mean() + VALUE_LOSS_COEFFICIENT * value_loss - entropy_coefficient * entropy.mean()
+                probability_ratio: torch.Tensor = (new_log_probability - old_log_probability[minibatch_index]).exp()
+                unclipped: torch.Tensor = probability_ratio * advantage_batch[minibatch_index]
+                clipped: torch.Tensor = probability_ratio.clamp(1.0 - clip_range, 1.0 + clip_range) * advantage_batch[minibatch_index]
+                surrogate: torch.Tensor = torch.min(unclipped, clipped)
+                value_loss: torch.Tensor = (value - return_batch[minibatch_index]).pow(2).mean()
+                loss: torch.Tensor = -surrogate.mean() + VALUE_LOSS_COEFFICIENT * value_loss - entropy_coefficient * entropy.mean()
                 optimizer.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(network.parameters(), GRADIENT_CLIP)
@@ -331,13 +386,13 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         completed_steps += rollout_length
         update_index += 1
         if finished_returns:
-            recent_episodes = finished_returns[-RECENT_EPISODE_COUNT:]
-            mean_return = sum(episode[0] for episode in recent_episodes) / len(recent_episodes)
-            mean_length = sum(episode[1] for episode in recent_episodes) / len(recent_episodes)
+            recent_episodes: list[tuple[float, int]] = finished_returns[-RECENT_EPISODE_COUNT:]
+            mean_return: float = sum(episode_return_value for episode_return_value, _episode_length in recent_episodes) / len(recent_episodes)
+            mean_length: float = sum(episode_length_value for _episode_return_value, episode_length_value in recent_episodes) / len(recent_episodes)
         else:
             mean_return = episode_return
             mean_length = float(episode_length)
-        action_standard_deviation = float(
+        action_standard_deviation: float = float(
             network.log_standard_deviation.clamp(
                 LOG_STANDARD_DEVIATION_MINIMUM,
                 LOG_STANDARD_DEVIATION_MAXIMUM,
@@ -362,6 +417,8 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
             print(f"saved {save_path}")
             # အောက်က စတာနဲ့ ယိမ်းနေတာ နှစ်ခုလုံး စမ်းတယ်။ ယိမ်းကိုင်တာ ပျောက်ရင် အမှတ်မတက်ဘူး။
             # Test both a hanging start and a lean. A lucky swing cannot replace a policy that can balance.
+            hanging_angles: np.ndarray
+            hanging_ended: bool
             hanging_angles, _, hanging_ended = rollout_policy(
                 evaluation_environment,
                 network,
@@ -370,6 +427,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
                 np.pi,
                 EVALUATION_HANG_SECONDS,
             )
+            lean_angles: np.ndarray
             lean_angles, _, _ = rollout_policy(
                 evaluation_environment,
                 network,
@@ -378,10 +436,10 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
                 EVALUATION_LEAN_ANGLE,
                 EVALUATION_LEAN_SECONDS,
             )
-            score = upright_fraction(hanging_angles, EVALUATION_TAIL_SECONDS)
-            lean_score = upright_fraction(lean_angles, EVALUATION_TAIL_SECONDS)
-            final_angle = np.rad2deg(hanging_angles[-1]) if hanging_angles.size else float("nan")
-            rank = LEAN_SCORE_WEIGHT * lean_score + HANG_SCORE_WEIGHT * score
+            score: float = upright_fraction(hanging_angles, EVALUATION_TAIL_SECONDS)
+            lean_score: float = upright_fraction(lean_angles, EVALUATION_TAIL_SECONDS)
+            final_angle: float = float(np.rad2deg(hanging_angles[-1])) if hanging_angles.size else float("nan")
+            rank: float = LEAN_SCORE_WEIGHT * lean_score + HANG_SCORE_WEIGHT * score
             print(
                 f"eval    update {update_index:4d}  "
                 f"hold from lean {lean_score:.2f}  "
@@ -400,7 +458,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
     # နောက်ဆုံးကွန်ရက်က အကောင်းဆုံးအကဲဖြတ်ထက် ညံ့ရင် အကောင်းဆုံးကို ပြန်ထားတယ်။
     # If the last network scores below the best evaluation, restore that best one.
     if best is not None:
-        hanging_angles, _, _ = rollout_policy(
+        hanging_angles, _, _ended = rollout_policy(
             evaluation_environment,
             network,
             observation_mean,
@@ -416,7 +474,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
             EVALUATION_LEAN_ANGLE,
             EVALUATION_LEAN_SECONDS,
         )
-        final_score = (
+        final_score: float = (
             LEAN_SCORE_WEIGHT * upright_fraction(lean_angles, EVALUATION_TAIL_SECONDS)
             + HANG_SCORE_WEIGHT * upright_fraction(hanging_angles, EVALUATION_TAIL_SECONDS)
         )
@@ -434,30 +492,3 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         environment.action_size,
     )
     print(f"saved {save_path}")
-
-
-def main() -> None:
-    """လေ့ကျင့်၊ ဆက်လေ့ကျင့်၊ ပြန်ကြည့်၊ ဒါမှမဟုတ် ပြတင်းမပါ စစ်တယ်။
-    Train, resume, watch in the viewer, or check with no window.
-    """
-    parser = argparse.ArgumentParser(description="Train or play a cart-pole PPO policy")
-    parser.add_argument("--steps", type=int, default=TRAINING_STEPS, help="control steps to train")
-    parser.add_argument("--save", type=Path, default=CHECKPOINT_PATH)
-    parser.add_argument("--play", type=Path, default=None, help="checkpoint to run in the viewer")
-    parser.add_argument("--watch", action="store_true", help="run the saved policy in the viewer")
-    parser.add_argument("--check", action="store_true", help="run the saved policy with no window")
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--resume", type=Path, default=None, help="checkpoint to keep training")
-    arguments = parser.parse_args()
-    if arguments.watch or arguments.play is not None:
-        play(arguments.save if arguments.play is None else arguments.play)
-    elif arguments.check:
-        network, observation_mean, observation_variance = load_policy(arguments.save)
-        passed = check_policy(network, observation_mean, observation_variance)
-        raise SystemExit(0 if passed else 1)
-    else:
-        train(arguments.steps, arguments.save, arguments.seed, arguments.resume)
-
-
-if __name__ == "__main__":
-    main()

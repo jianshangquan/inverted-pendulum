@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from policy.network import ActorCritic
+from network import ActorCritic
 
 
 def save_checkpoint(
