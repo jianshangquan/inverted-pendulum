@@ -14,6 +14,6 @@ make check    # recover from 20 and 40 degree leans, no window
 
 On macOS the viewer has to be started with `mjpython`. Training uses it too, and opens the viewer for one episode every 50 updates. `make check` uses `python3`.
 
-In the viewer, double-click the pole, then Ctrl-right-drag to pull it. The policy keeps running and tries to stand it back up.
+In the viewer, double-click the pole, then Ctrl-right-drag to pull it. If the pole is hanging or you pull it downward, playback pumps it up and the learned policy holds it there.
 
 Pole angle in the model is zero when the pole is upright and positive when it leans toward +x. The motor force is positive toward +x.

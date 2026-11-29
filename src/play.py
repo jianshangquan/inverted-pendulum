@@ -10,6 +10,7 @@ import numpy as np
 
 from env import CONTROL_DT, CartPoleEnv, wrap
 from policy import deterministic_action, load_policy
+from swing import SwingUp
 
 
 def _viewer_available():
@@ -113,19 +114,27 @@ def preview_policy(net, obs_mean, obs_var, update: int):
         net.train()
 
 
+def _hold_action(env, swing, net, obs, mean, var):
+    policy_action = deterministic_action(net, obs, mean, var)
+    return swing.action(env.d, policy_action, env.force)
+
+
 def play(checkpoint: Path):
     """Open the MuJoCo window and run the policy stored in checkpoint.
 
-    Double-click the pole, then Ctrl-right-drag to pull it. The policy keeps
-    running, including after the pole is tipped over.
+    Double-click the pole, then Ctrl-right-drag to pull it. A downward pole is
+    pumped upright, and the learned policy holds it there.
     """
     import mujoco.viewer
 
     net, mean, var = load_policy(checkpoint)
     env = CartPoleEnv(seed=0)
-    demos = (np.deg2rad(20.0), np.deg2rad(-30.0), np.deg2rad(40.0))
+    swing = SwingUp(env.m)
+    demos = (np.deg2rad(20.0), np.pi, np.deg2rad(-30.0), np.deg2rad(40.0))
     demo = 0
     obs = env.reset(theta=demos[demo], explore=False)
+    swing.reset(demos[demo])
+    upright_time = 0.0
     print("Drag the pole: double-click it, then Ctrl-right-drag.")
     with mujoco.viewer.launch_passive(env.m, env.d) as viewer:
         _frame_camera(viewer)
@@ -134,24 +143,31 @@ def play(checkpoint: Path):
             started = time.time()
             with viewer.lock():
                 dragging = int(viewer.perturb.active) != 0
-                obs, _, _, truncated, _ = env.step(
-                    deterministic_action(net, obs, mean, var),
+                obs, _, _, _, _ = env.step(
+                    _hold_action(env, swing, net, obs, mean, var),
                     perturb=viewer.perturb,
                 )
             viewer.sync()
             angle = wrap(float(env.d.qpos[1]))
+            if swing.balancing and abs(angle) < np.deg2rad(25.0) and not dragging:
+                upright_time += CONTROL_DT
+            else:
+                upright_time = 0.0
             if env.d.time >= next_log:
+                phase = "hold" if swing.balancing else "swing"
                 print(
-                    f"t={env.d.time:5.2f}s  theta={np.rad2deg(angle):+7.2f} deg  "
+                    f"t={env.d.time:5.2f}s  {phase:5s}  theta={np.rad2deg(angle):+7.2f} deg  "
                     f"cart={env.d.qpos[0]:+6.3f} m  force={env.d.ctrl[0]:+6.2f} N"
                 )
                 next_log += 0.5
-            # A settled pole cycles to the next lean. A drag, or a pole you
-            # pulled over, is left where it is so the policy can answer it.
-            if truncated and not dragging and abs(angle) < np.deg2rad(25.0):
+            # Stay on a downward pole until it is back up. A pole that has been
+            # upright for 10 seconds moves on to the next start, including hanging.
+            if upright_time >= 10.0:
                 demo = (demo + 1) % len(demos)
                 with viewer.lock():
                     obs = env.reset(theta=demos[demo], explore=False)
+                    swing.reset(demos[demo])
+                upright_time = 0.0
                 next_log = 0.0
                 viewer.sync()
             remaining = CONTROL_DT - (time.time() - started)
