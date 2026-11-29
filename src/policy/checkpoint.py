@@ -1,0 +1,64 @@
+"""output/cartpole.pt ကို သိမ်းတယ်၊ ပြန်ဖွင့်တယ်။
+Save and load output/cartpole.pt.
+
+ဖိုင်ထဲက သော့အမည်တိုတွေကို မပြောင်းဘူး။ အဟောင်းမော်ဒယ်ကို ဖွင့်လို့ရအောင်။
+The short key names inside the file stay as they are, so an older checkpoint still loads.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from policy.network import ActorCritic
+
+
+def save_checkpoint(
+    path: Path,
+    network: ActorCritic,
+    observation_mean: np.ndarray,
+    observation_variance: np.ndarray,
+    observation_size: int,
+    action_size: int,
+) -> None:
+    """ကွန်ရက်အလေးချိန်နဲ့ အခြေအနေစာရင်းကို ဖိုင်တစ်ဖိုင်ထဲ သိမ်းတယ်။
+    Write the network weights and the observation statistics into one file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "net": network.state_dict(),
+            "obs_mean": observation_mean,
+            "obs_var": observation_variance,
+            "obs_dim": observation_size,
+            "act_dim": action_size,
+        },
+        path,
+    )
+
+
+def load_policy(checkpoint: Path | str) -> tuple[ActorCritic, np.ndarray, np.ndarray]:
+    """မော်ဒယ်ဖိုင်ကနေ ကွန်ရက်၊ ပျမ်းမျှ၊ ကွဲလွဲမှုကို ပြန်ယူတယ်။
+    Load the network, observation mean, and observation variance from a checkpoint.
+
+    ဖိုင်မရှိရင် လေ့ကျင့်အရင်လုပ်ဖို့ ပြောပြီး ရပ်တယ်။
+    A missing file stops the program and says to train before watching.
+    """
+    checkpoint = Path(checkpoint).expanduser().resolve()
+    if not checkpoint.is_file():
+        raise SystemExit(f"no checkpoint at {checkpoint} — train first, then watch")
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    network = ActorCritic(int(saved["obs_dim"]), int(saved["act_dim"]))
+    weights = saved["net"]
+    # အဟောင်းဖိုင်က log_std လို့ သိမ်းထားတယ်။ အခုနာမည်ကို ပြန်ပြောင်းပေးတယ်။
+    # Older files stored this weight as log_std. Rename it to the current name.
+    if "log_std" in weights and "log_standard_deviation" not in weights:
+        weights["log_standard_deviation"] = weights.pop("log_std")
+    network.load_state_dict(weights)
+    network.eval()
+    print(f"loaded {checkpoint}")
+    observation_mean = np.asarray(saved["obs_mean"], dtype=np.float64)
+    observation_variance = np.asarray(saved["obs_var"], dtype=np.float64)
+    return network, observation_mean, observation_variance

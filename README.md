@@ -1,13 +1,13 @@
 # Inverted pendulum in MuJoCo
 
-A cart slides on a rail and a pole is hinged to the cart. Straight up is unstable. `src/train.py` trains a PPO policy that starts with the pole hanging down and learns to swing it up and hold it there. The cart-pole is `src/env.py`, the network is `src/policy.py`, and playback is `src/play.py`. The scene is `3d-model/cartpole.xml`. Checkpoints are saved as `src/cartpole.pt`.
+A cart slides on a rail and a pole is hinged to the cart. Straight up is unstable. `src/train.py` trains a PPO policy that starts with the pole hanging down and learns to swing it up and hold it there. The cart-pole is `src/env.py`, the network is `src/policy/`, and playback is `src/play.py`. The scene is `3d-model/cartpole.xml`. Checkpoints are saved as `output/cartpole.pt`.
 
 The pole is free to swing past the vertical. Reward is the pole height times how slowly it is moving, so passing over the top scores almost nothing and staying upright scores for as long as it holds. After the pole has been near upright, falling over ends the episode. The first 200,000 steps start near upright, so the policy learns to stay there. The starting angle then widens, and after 700,000 steps every episode begins hanging down. The policy reads cart position, cart velocity, the sine and cosine of the pole angle, and the pole rate. It commands a force on the cart.
 
 ```bash
-make train    # learn a policy from hanging, saves src/cartpole.pt
-make resume   # continue from src/cartpole.pt
-make watch    # run src/cartpole.pt in the viewer, starting downward
+make train    # learn a policy from hanging, saves output/cartpole.pt
+make resume   # continue from output/cartpole.pt
+make watch    # run output/cartpole.pt in the viewer, starting downward
 make play     # same playback
 make check    # swing up from hanging and hold, no window
 ```

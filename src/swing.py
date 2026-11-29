@@ -1,8 +1,12 @@
-"""Pump a hanging pole up to the angle the learned policy can hold.
+"""အောက်က တိုင်ကို စွမ်းအင်နဲ့ လွှဲတင်ပြီး၊ အပေါ်နားရောက်ရင် သင်ထားတဲ့ မူဝါဒကို လွှဲပေးတယ်။
+Pump a hanging pole up with energy control, then hand it to the learned policy near the top.
 
-The policy is trained from a lean. Past about 57 degrees it no longer has a
-move that stands the pole up, so this energy pump runs until the pole is near
-upright and slow, then the policy takes over.
+လေ့ကျင့်မှုနဲ့ ပြန်ကြည့်မှုက ဒီဖိုင်ကို မခေါ်ဘူး။ သင်ထားတဲ့ မူဝါဒက အောက်ကနေ အပေါ်ကို ကိုယ်တိုင် လုပ်ရတယ်။
+Training and playback do not call this file. The learned policy has to swing up from a hang on its own.
+
+အမိန့် = ENERGY_GAIN × (စွမ်းအင် − အပေါ်စွမ်းအင်) × တိုင်နှုန်း × cos(တိုင်ထောင့်)၊ လှည်းကို အလယ်ပြန်ဆွဲတဲ့ စပရင်လေး ထပ်တယ်။
+command = ENERGY_GAIN * (energy - upright_energy) * pole_rate * cos(pole_angle),
+plus a soft spring that pulls the cart back to the middle. Tuned on 3d-model/cartpole.xml.
 """
 
 from __future__ import annotations
@@ -10,42 +14,84 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
+from config import (
+    CART_POSITION_GAIN,
+    CART_VELOCITY_GAIN,
+    CATCH_ANGLE,
+    CATCH_POLE_RATE,
+    ENERGY_GAIN,
+    FALL_ANGLE,
+)
 from env import wrap
-
-# u = K_ENERGY * (E - E_up) * omega * cos(theta), plus a soft spring on the cart.
-# Tuned on 3d-model/cartpole.xml.
-K_ENERGY = 18.0
-K_CART = 3.0
-K_CART_D = 2.2
-CATCH_ANGLE = 0.40
-CATCH_RATE = 2.5
-FALL_ANGLE = 1.0
 
 
 class SwingUp:
-    def __init__(self, model: mujoco.MjModel):
-        body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pole")
-        self.mass = float(model.body_mass[body])
-        self.lc = float(model.body_ipos[body, 2])
-        self.inertia = float(model.body_inertia[body, 1] + self.mass * self.lc * self.lc)
+    """လက်ရေးစွမ်းအင်လွှဲတင်။ အပေါ်နား နှေးရင် မူဝါဒအားကို ပြန်ပေးတယ်။
+    Hand-written energy swing-up. Returns the policy action once the pole is near upright and slow.
+    """
+
+    # တိုင်ဒြပ်ထု၊ ကီလိုဂရမ်။
+    # Pole mass in kilograms.
+    mass: float
+    # ပင်လယ်ကနေ ဒြပ်ထုဗဟိုအကွာ၊ မီတာ။ ကိုယ်ထည်ထဲ z။
+    # Distance from the pivot to the center of mass, in meters. The body's z offset.
+    center_of_mass_distance: float
+    # ပင်လယ်ပတ် အင်နားရှား။
+    # Inertia about the pivot.
+    inertia: float
+    # ဒြပ်ဆွဲအား အရွယ်၊ မီတာ/စက္ကန့်²။
+    # Gravity magnitude in meters per second squared.
+    gravity: float
+    # အပေါ်မှာ ငြိမ်နေတဲ့ စွမ်းအင်။ လွှဲတင်က ဒီတန်ဖိုးကို ချိန်တယ်။
+    # Energy of a pole resting upright. The pump aims at this value.
+    upright_energy: float
+    # မှန်ရင် မူဝါဒက ကိုင်တယ်။ မှားရင် စွမ်းအင်လွှဲတင်က ကိုင်တယ်။
+    # True while the policy is holding. False while the energy pump is swinging.
+    balancing: bool
+
+    def __init__(self, model: mujoco.MjModel) -> None:
+        """တိုင်ဒြပ်ထု၊ အလယ်အကွာ၊ အပေါ်စွမ်းအင်ကို မော်ဒယ်က ဖတ်တယ်။
+        Read the pole mass, center distance, and upright energy from the model.
+        """
+        pole_body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pole")
+        self.mass = float(model.body_mass[pole_body])
+        self.center_of_mass_distance = float(model.body_ipos[pole_body, 2])
+        self.inertia = float(
+            model.body_inertia[pole_body, 1] + self.mass * self.center_of_mass_distance * self.center_of_mass_distance
+        )
         self.gravity = float(-model.opt.gravity[2])
-        self.energy_up = self.mass * self.gravity * self.lc
+        self.upright_energy = self.mass * self.gravity * self.center_of_mass_distance
         self.balancing = True
 
-    def reset(self, theta: float):
-        self.balancing = abs(wrap(theta)) < FALL_ANGLE
+    def reset(self, pole_angle: float) -> None:
+        """အပေါ်နားက စရင် မူဝါဒကိုင်တယ်။ အောက်က စရင် လွှဲတင်က စကိုင်တယ်။
+        A start near upright lets the policy hold. A hanging start lets the pump swing.
+        """
+        self.balancing = abs(wrap(pole_angle)) < FALL_ANGLE
 
     def action(self, data: mujoco.MjData, policy_action: np.ndarray, force_limit: float) -> np.ndarray:
-        theta = wrap(float(data.qpos[1]))
-        omega = float(data.qvel[1])
-        if abs(theta) < CATCH_ANGLE and abs(omega) < CATCH_RATE:
+        """မူဝါဒအား ဒါမှမဟုတ် လွှဲတင်အားကို -၁ နဲ့ ၁ ကြား ပြန်ပေးတယ်။
+        Return either the policy action or the pump action, in -1 to 1.
+
+        ထောင့်သေးပြီး နှေးရင် မူဝါဒကို လွှဲတယ်။ ပြုတ်ကျရင် လွှဲတင်ကို ပြန်ပေးတယ်။
+        A small, slow angle hands control to the policy. Falling past the catch angle restarts the pump.
+        """
+        pole_angle = wrap(float(data.qpos[1]))
+        pole_rate = float(data.qvel[1])
+        if abs(pole_angle) < CATCH_ANGLE and abs(pole_rate) < CATCH_POLE_RATE:
             self.balancing = True
-        elif abs(theta) > FALL_ANGLE:
+        elif abs(pole_angle) > FALL_ANGLE:
             self.balancing = False
         if self.balancing:
             return policy_action
-        energy = 0.5 * self.inertia * omega * omega + self.mass * self.gravity * self.lc * np.cos(theta)
-        pump = K_ENERGY * (energy - self.energy_up) * omega * np.cos(theta)
-        center = -K_CART * float(data.qpos[0]) - K_CART_D * float(data.qvel[0])
+        # အရွေ့စွမ်းအင် ပေါင်း အမြင့်စွမ်းအင်။ အပေါ်စွမ်းအင်ထက် နည်းရင် ဆွဲတင်၊ များရင် နှေးအောင် ဆွဲတယ်။
+        # Kinetic energy plus height energy. Below the upright energy the cart pumps;
+        # above it, the cart slows the pole.
+        energy = (
+            0.5 * self.inertia * pole_rate * pole_rate
+            + self.mass * self.gravity * self.center_of_mass_distance * np.cos(pole_angle)
+        )
+        pump = ENERGY_GAIN * (energy - self.upright_energy) * pole_rate * np.cos(pole_angle)
+        center = -CART_POSITION_GAIN * float(data.qpos[0]) - CART_VELOCITY_GAIN * float(data.qvel[0])
         command = float(np.clip(pump + center, -force_limit, force_limit))
         return np.array([command / force_limit], dtype=np.float32)

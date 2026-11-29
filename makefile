@@ -5,13 +5,13 @@ train:
 	PYTHONUNBUFFERED=1 mjpython src/train.py
 
 resume:
-	PYTHONUNBUFFERED=1 mjpython src/train.py --resume src/cartpole.pt
+	PYTHONUNBUFFERED=1 mjpython src/train.py --resume output/cartpole.pt
 
 watch:
 	mjpython src/train.py --watch
 
 play:
-	mjpython src/train.py --play src/cartpole.pt
+	mjpython src/train.py --play output/cartpole.pt
 
 check:
 	python3 src/train.py --check
