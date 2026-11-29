@@ -1,8 +1,11 @@
-"""output/cartpole.pt ကို သိမ်းတယ်၊ ပြန်ဖွင့်တယ်။
-Save and load output/cartpole.pt.
+"""သင်ထားတဲ့ ကွန်ရက်ကို ဖိုင်တစ်ဖိုင်အဖြစ် သိမ်းတယ်၊ ပြန်ဖွင့်တယ်။
+Save the trained network to one file, and load it back.
 
-ဖိုင်ထဲက သော့အမည်တိုတွေကို မပြောင်းဘူး။ အဟောင်းမော်ဒယ်ကို ဖွင့်လို့ရအောင်။
-The short key names inside the file stay as they are, so an older checkpoint still loads.
+ဖိုင်အမည်က output/cartpole.pt။ အထဲမှာ ကွန်ရက်အလေးချိန်နဲ့ အခြေအနေ ပျမ်းမျှ၊ ပျံ့နှံ့မှု ပါတယ်။
+The file is output/cartpole.pt. Inside it are the network weights, plus the average and the spread of the five observed numbers.
+
+ဖိုင်ထဲက အမည်တိုတွေကို မပြောင်းဘူး။ အဟောင်းဖိုင်ကို ဖွင့်လို့ရအောင်။
+The short names inside the file stay as they are, so an older save still opens.
 """
 
 from __future__ import annotations

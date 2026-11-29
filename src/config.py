@@ -1,8 +1,24 @@
-"""လှည်း-တိုင် စမ်းသပ်မှုရဲ့ ပြင်လို့ရတဲ့ တန်ဖိုးအားလုံး။
-Every tunable value for the cart-pole experiment.
+"""ပြင်လို့ရတဲ့ ဂဏန်းအားလုံး ဒီဖိုင်ထဲမှာ ရှိတယ်။ တခြားဖိုင်ကို မပြင်ဘဲ ဒီဂဏန်းတွေကိုပဲ ပြောင်းပါ။
+Every number you can tune lives in this file. Change these numbers instead of editing the other files.
 
-ပတ်ဝန်းကျင်၊ ကွန်ရက်၊ လေ့ကျင့်မှု၊ ကြည့်ရှုမှု၊ စွမ်းအင်နဲ့ တိုင်ထောင်တင်မှုက ဒီဖိုင်က တန်ဖိုးတွေကို ဖတ်တယ်။
-The environment, network, trainer, viewer, and energy swing-up all read this file.
+ဒီအစဉ်အတိုင်း ဖတ်ပါ။
+Read it in this order.
+
+1. လမ်းကြောင်း။ 3D မော်ဒယ်နဲ့ သိမ်းထားတဲ့ ကွန်ရက် ဘယ်မှာလဲ။
+   Paths. Where the 3D model and the saved network live.
+2. အချိန်။ ရူပဗေဒနဲ့ လှည်းအား ဘယ်လောက်မြန်မြန် လည်သလဲ။
+   Time. How fast the physics and the cart force run.
+3. ဆု။ တိုင်က ဘာအတွက် အမှတ်ရသလဲ။
+   Score. What the pole is rewarded for.
+4. သင်ခန်းစာ။ အရင် ကိုင်တတ်အောင်၊ ပြီးမှ အောက်က လွှဲတက်အောင်။
+   Lessons. First learn to hold the pole, then learn to swing it up.
+5. သင်ယူမှု။ ကွန်ရက်ကို ဘယ်လောက်သေးသေး ပြင်မလဲ။
+   Learning. How carefully the network is allowed to change.
+6. ပြတင်း။ ကင်မရာနဲ့ မောက်စ်ဆွဲစမ်းသပ်မှု။
+   Viewer. The camera and the mouse-drag test.
+
+တန်ဖိုးတိုင်းမှာ မြန်မာအရင်၊ အင်္ဂလိပ်နောက်။
+Each setting has Burmese first, then English.
 """
 
 from pathlib import Path

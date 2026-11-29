@@ -1,5 +1,14 @@
-"""သရုပ်ဆောင်ကွန်ရက်နဲ့ တန်ဖိုးကွန်ရက်။
-Actor and critic networks.
+"""အတူတူ သင်တဲ့ ကွန်ရက်ငယ်နှစ်ခု။
+Two small networks that learn together.
+
+actor က လှည်းနဲ့ တိုင်ကို ကြည့်ပြီး ဘယ်လောက်တွန်းမလဲ ရွေးတယ်။
+The actor looks at the cart and the pole, then chooses how hard to push.
+
+critic က ပုံတစ်ပုံတည်းကို ကြည့်ပြီး နောက်ထပ် ဆုဘယ်လောက် ရဦးမလဲ ခန့်မှန်းတယ်။
+The critic looks at the same picture and guesses how much reward is still coming.
+
+နှစ်ခုကို ခွဲထားတယ်။ ခန့်မှန်းဆု အရမ်းကြီးရင် တွန်းချက်ရွေးတာကို မဖျက်အောင်။
+They are separate so a huge score guess cannot drown out the choice of push.
 """
 
 from __future__ import annotations

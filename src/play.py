@@ -1,5 +1,17 @@
-"""သိမ်းထားတဲ့ မူဝါဒကို ပြတင်းထဲ ပြန်ကြည့်တယ်၊ ဒါမှမဟုတ် ပြတင်းမပါ စစ်တယ်။
-Run a saved policy in the viewer, or check it without one.
+"""သင်ပြီးသား ကွန်ရက်ကို ကြည့်တဲ့ ဖိုင်။ ဒီဖိုင်က မသင်တော့ဘူး။
+This file only watches a network that is already trained. It does not learn.
+
+make watch က ပြတင်းဖွင့်တယ်။ တိုင်က အောက်က စတယ်။
+make watch opens the window. The pole starts hanging down.
+
+တိုင်ကို နှစ်ခါနှိပ်၊ ပြီးရင် Ctrl ဖိပြီး ညာဘက်မောက်စ် ဆွဲရင် ဆွဲလို့ရတယ်။
+Double-click the pole, then hold Ctrl and right-drag to pull it.
+
+အပေါ်မှာ ၁၀ စက္ကန့် ငြိမ်နေရင် အောက်ကို ပြန်ချတယ်။
+After it has stayed upright for 10 seconds, it is hung down again.
+
+make check က ပြတင်းမဖွင့်ဘဲ အောင်မြင်သလား စစ်တယ်။
+make check asks whether it succeeds, without opening a window.
 """
 
 from __future__ import annotations

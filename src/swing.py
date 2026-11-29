@@ -1,8 +1,11 @@
-"""အောက်က တိုင်ကို စွမ်းအင်နဲ့ လွှဲတင်ပြီး၊ အပေါ်နားရောက်ရင် သင်ထားတဲ့ မူဝါဒကို လွှဲပေးတယ်။
-Pump a hanging pole up with energy control, then hand it to the learned policy near the top.
+"""လက်နဲ့ ရေးထားတဲ့ လွှဲတင်နည်း။ ကွန်ရက်က သင်ထားတာ မဟုတ်ဘူး။
+A swing-up written by hand. The network did not learn this.
 
-လေ့ကျင့်မှုနဲ့ ပြန်ကြည့်မှုက ဒီဖိုင်ကို မခေါ်ဘူး။ သင်ထားတဲ့ မူဝါဒက အောက်ကနေ အပေါ်ကို ကိုယ်တိုင် လုပ်ရတယ်။
-Training and playback do not call this file. The learned policy has to swing up from a hang on its own.
+လှည်းကို အရှေ့နောက် လွှဲပြီး တိုင်ကို ချိန်သီးလို တင်တယ်။ အပေါ်နား ရောက်ပြီး နှေးရင် ကွန်ရက်ကို လွှဲပေးတယ်။
+The cart rocks back and forth and pumps the pole up like a swing. Once the pole is near the top and slow, the learned network takes over.
+
+make train နဲ့ make watch က ဒီဖိုင်ကို မခေါ်ဘူး။ ကွန်ရက်က အောက်ကနေ ကိုယ်တိုင် လွှဲတက်ရတယ်။
+make train and make watch do not call this file. The network has to swing up by itself.
 
 အမိန့် = ENERGY_GAIN × (စွမ်းအင် − အပေါ်စွမ်းအင်) × တိုင်နှုန်း × cos(တိုင်ထောင့်)၊ လှည်းကို အလယ်ပြန်ဆွဲတဲ့ စပရင်လေး ထပ်တယ်။
 command = ENERGY_GAIN * (energy - upright_energy) * pole_rate * cos(pole_angle),

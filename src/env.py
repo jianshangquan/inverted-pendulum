@@ -1,11 +1,19 @@
-"""လှည်း-တိုင် မြင်ကွင်းနဲ့ စမ်းသပ်အဆင့်တစ်ခု။
-Cart-pole scene and one simulation step.
+"""ဒါက ဂိမ်း။ train.py က ကျောင်းသား။
+This file is the game. train.py is the student.
 
-တိုင်ထောင့် ၀ က မတ်တတ်။ အပေါင်းက +x ဘက်ကို ယိမ်းတယ်။
-The pole angle is 0 upright and positive when the pole leans toward +x.
+လှည်းက ရထားလမ်းပေါ် လျှောတယ်။ တိုင်က လှည်းပေါ် ပတ္တာတပ်ထားတယ်။
+A cart slides on a rail. A pole is hinged to the cart.
 
-အခြေအနေက လှည်းတည်နေရာ၊ လှည်းအမြန်နှုန်း၊ sin(တိုင်)၊ cos(တိုင်)၊ တိုင်နှုန်း။
-The observation is cart position, cart velocity, sin(pole), cos(pole), pole rate.
+ထောင့် ၀ က မတ်တတ်။ အပေါင်းက +x ဘက် ယိမ်းတယ်။ အောက်က π။
+Angle 0 is upright. A positive angle leans toward +x. Hanging down is π.
+
+တစ်ဆင့်မှာ လှည်းကို -၁ ကနေ ၁ တွန်းပြီး ဆုပြန်ပေးတယ်။
+One step pushes the cart with a number from -1 to 1, then returns a score.
+
+ဆုက တိုင်ဘယ်လောက်မြင့်လဲ ဆိုတာကို ဘယ်လောက်နှေးလဲ နဲ့ မြှောက်ထားတယ်။
+The score is how high the pole is, multiplied by how slowly it is moving.
+အပေါ်က အမြန်ဖြတ်ရင် ဆု မရသလောက်ဘူး။ အပေါ်ရောက်ပြီး ငြိမ်မှ ဆု ၁ နီးတယ်။
+Whipping over the top scores almost nothing. Staying up and settling scores near 1.
 """
 
 from __future__ import annotations

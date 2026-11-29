@@ -1,5 +1,11 @@
-"""အခြေအနေကို လှည်းအားအမိန့်အဖြစ် ပြောင်းတယ်။
-Turn an observation into a cart-force command.
+"""ကွန်ရက်မြင်တဲ့ ဂဏန်းတွေကို လှည်းတွန်းအားအဖြစ် ပြောင်းတယ်။
+Turn the numbers the network sees into a cart push.
+
+ပထမ ဂဏန်းတွေကို အရွယ်တူအောင် ညှိတယ်။ လှည်းက မီတာ၊ တိုင်က ရေဒီယံ၊ နှစ်ခုလုံး ကွန်ရက်အတွက် ၁ နား ရောက်အောင်။
+First the numbers are scaled to a similar size. Cart position is in meters and the pole is in radians, and both should arrive near 1.
+
+ကြည့်တဲ့အခါ ကျပန်းမထည့်ဘူး။ ပျမ်းမျှတွန်းအားကိုပဲ သုံးတယ်။
+Watching does not add randomness. It uses only the average push.
 """
 
 from __future__ import annotations

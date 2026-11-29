@@ -1,11 +1,11 @@
-"""လေ့ကျင့်မှုက သုံးမယ့် ပရိုဆက်ဆာကို ရွေးတယ်။
-Choose the processor used for training.
+"""သင်တဲ့အခါ ဘယ်ချစ်ပ်ကို သုံးမလဲ ရွေးတယ်။
+Choose which chip does the training math.
 
-NVIDIA GPU ရှိရင် CUDA၊ Apple GPU ရှိရင် MPS၊ မရှိရင် CPU။
-CUDA when an NVIDIA GPU is present, Apple MPS otherwise, and CPU when neither is available.
+NVIDIA GPU ရှိရင် အဲဒါ။ Apple ကွန်ပျူတာဆိုရင် Apple GPU။ မရှိရင် ပုံမှန် CPU။
+An NVIDIA GPU is used when the computer has one. An Apple computer uses its GPU. Otherwise the normal CPU is used.
 
-သိမ်းထားတဲ့ မော်ဒယ်ကို ပြန်ဖွင့်တာက CPU ပေါ်မှာ ဆက်လုပ်တယ်။
-Loading a saved checkpoint still runs on the CPU.
+သိမ်းထားတဲ့ ကွန်ရက်ကို ပြန်ဖွင့်ကြည့်တာက CPU ပေါ်မှာ လုပ်တယ်။ သင်တာနဲ့ ကြည့်တာ ချစ်ပ်မတူနိုင်တယ်။
+Watching a saved network still runs on the CPU. Training and watching can use different chips.
 """
 
 from __future__ import annotations

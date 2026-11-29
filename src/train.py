@@ -1,32 +1,41 @@
-"""PPO နဲ့ လှည်း-တိုင်ကို လေ့ကျင့်တယ်။
-Train a cart-pole inverted pendulum with PPO.
+"""လှည်းကို တိုင်အပေါ်တင်ပြီး ကိုင်ထားအောင် သင်တဲ့ ဖိုင်။
+This file teaches the cart to swing the pole up and hold it there.
 
-မြင်ကွင်းက 3d-model/cartpole.xml။ လှည်း-တိုင်က env.py၊ ကွန်ရက်က network.py၊ ပြန်ကြည့်တာက play.py။
-The scene is 3d-model/cartpole.xml. The cart-pole lives in env.py, the network
-in network.py, and playback in play.py.
+အပေါ်ကနေ အောက်ကို ဖတ်ပါ။
+Read this file from top to bottom.
 
-အပိုင်းတိုင်း တိုင်က အောက်က စတယ်။ မူဝါဒက အပေါ်တင်ပြီး ကိုင်ထားတဲ့ လှည်းအားကို သင်တယ်။
-Every episode starts with the pole hanging straight down. The policy learns a
-cart force that swings it up and holds it there for the rest of the episode.
+1. schedule_name နဲ့ sample_start က အပိုင်းတစ်ခု ဘယ်မှာ စမလဲ ရွေးတယ်။
+   schedule_name and sample_start choose where one practice episode begins.
+   အရင် တိုင်က အပေါ်နားက စတယ်။ လှည်းက ကိုင်တတ်အောင်။
+   First the pole starts nearly upright, so the cart learns to hold it.
+   ပြီးမှ စထောင့် ကျယ်လာတယ်။ နောက်ဆုံး အပိုင်းတိုင်း အောက်က စတယ်။
+   Then the start leans farther, until every episode starts hanging down.
 
-တိုင်မြန်ရင် ဆု ၀ နီးတယ်။ အပေါ်ရောက်ပြီး ငြိမ်မှ ဆုတက်တယ်။
-Reward stays near zero while the pole is moving fast, and rises only while the
-pole is upright and settling.
+2. train() က အဆင့် ၁,၀၀၀,၀၀၀ မပြည့်မချင်း ဒီလေးချက်ကို ထပ်လုပ်တယ်။
+   train() repeats these four steps until 1,000,000 control steps are done.
+   - စက္ကန့် ၈၀ ခန့် ကစားပြီး ဖြစ်သမျှကို ချရေးတယ်။
+     Play for about 80 seconds and write down what happened.
+   - တွန်းချက်တိုင်းကို အမှတ်ပေးတယ်။ တိုင် နှေးပြီး မတ်တတ် ဖြစ်အောင် ကူညီသလား။
+     Score each push. Did it help the pole end up slow and upright?
+   - ကွန်ရက်ကို နည်းနည်းပဲ ပြင်တယ်။ ကူညီတဲ့ တွန်းချက်က နောက်တစ်ခါ ပိုဖြစ်အောင်။
+     Change the network a little, so a helpful push becomes more likely.
+   - ၁၀ ကြိမ်ပြင်တိုင်း သိမ်းပြီး စမ်းတယ်။ စမ်းသပ်အမှတ် အကောင်းဆုံးကို မှတ်ထားတယ်။
+     Every 10 changes, save the file and test it. Remember the best test.
 
-အရင် အပေါ်နားက ကိုင်ထားမှုကို လေ့ကျင့်ပြီးမှ စထောင့်ကို ကျယ်စေတယ်။ နောက်ဆုံးမှာ အပိုင်းတိုင်း အောက်က စတယ်။
-Training first practices holding a pole that is already near upright, then
-widens the starting angle until every episode begins hanging down.
+ကွန်ရက်မြင်တဲ့ ဂဏန်းငါးခုက လှည်းတည်နေရာ၊ လှည်းအမြန်နှုန်း၊
+တိုင်ထောင့်ရဲ့ sin၊ cos၊ တိုင်လည်နှုန်း။
+The five numbers the network sees are cart position, cart speed,
+sin of the pole angle, cos of the pole angle, and how fast the pole spins.
 
-မော်ဒယ်ကို output/cartpole.pt မှာ သိမ်းတယ်။ လေ့ကျင့်မှုက terminal မှာ ပုံနှိပ်တယ်။ ပြန်ကြည့်ရင် MuJoCo ပြတင်းပေါ်တယ်။
-The checkpoint is output/cartpole.pt. Training prints to the terminal.
-Playback opens the MuJoCo viewer:
+ထောင့် ၀ က မတ်တတ်။ လှည်းအားက -၁ ကနေ ၁။
+Angle 0 is upright. The cart force is a number from -1 to 1.
 
     python3 src/main.py
     mjpython src/main.py --watch
     python3 src/main.py --check
 
-macOS မှာ ပြတင်းကို mjpython နဲ့ ဖွင့်ရတယ်။ python3 နဲ့ မရဘူး။
-On macOS the viewer has to be started with mjpython, not python3.
+Mac မှာ ပြတင်းကို mjpython နဲ့ပဲ ဖွင့်လို့ရတယ်။
+On a Mac the window only opens with mjpython.
 """
 
 from __future__ import annotations
@@ -268,6 +277,8 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         f"control {CONTROL_TIMESTEP:.3f} s  steps {steps}  device {device}"
     )
 
+    # အောက်က လေးချက်ကို အဆင့်ပြည့်တဲ့အထိ ထပ်လုပ်တယ်။
+    # The four steps below repeat until the step budget is used up.
     while completed_steps < steps:
         rollout_length: int = min(rollout_size, steps - completed_steps)
         raw_observation_buffer: np.ndarray = np.zeros((rollout_length, environment.observation_size), dtype=np.float64)
@@ -281,8 +292,8 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         height_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
         held_buffer: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
 
-        # မူဝါဒနဲ့ ကစား၊ အခြေအနေ၊ လုပ်ဆောင်ချက်၊ ဆုကို မှတ်ထားတယ်။
-        # Play the policy and record observations, actions, and rewards.
+        # အဆင့် ၁။ ကစားပြီး ချရေးတယ်။ ဘာမြင်လဲ၊ ဘယ်လောက်တွန်းလဲ၊ ဆုဘယ်လောက်ရလဲ။
+        # Step 1. Play and write it down: what the cart saw, how hard it pushed, and the score.
         time_index: int
         for time_index in range(rollout_length):
             raw_observation_buffer[time_index] = observation
@@ -337,8 +348,10 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         observation_mean, observation_variance, observation_count = _running_stats_update(
             observation_mean, observation_variance, observation_count, raw_observation_buffer
         )
-        # နောက်ပြန်လျှောက်ပြီး အားသာချက်ကို တွက်တယ်။ ပြီးရင် ပျမ်းမျှ ၀ ဖြစ်အောင် ညှိတယ်။
-        # Walk backward to compute advantages, then center them at mean 0.
+        # အဆင့် ၂။ တွန်းချက်တိုင်းကို အမှတ်ပေးတယ်။
+        # နောက်က ဆုကောင်းရင် အဲဒီတွန်းချက်က ကူညီခဲ့တယ်။ နောက်ပြန်လျှောက်မှ အဲဒီအမှတ်ကို သိတယ်။
+        # Step 2. Score every push.
+        # A push was helpful when the rewards after it were good. Walking backward is how that score is found.
         advantages: np.ndarray = np.zeros(rollout_length, dtype=np.float32)
         last_advantage: float = 0.0
         for time_index in range(rollout_length - 1, -1, -1):
@@ -358,9 +371,12 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
         advantage_batch: torch.Tensor = torch.as_tensor(advantages, device=device)
         return_batch: torch.Tensor = torch.as_tensor(returns, device=device)
 
-        # မူဝါဒကို ဖြည်းဖြည်းပဲ ပြင်တယ်။ အဟောင်းနဲ့ အသစ် ဖြစ်နိုင်ခြေကွာလွန်းရင် ညှပ်တယ်။
-        # Update the policy in small steps. Clip the update when the new action
-        # probability moves too far from the one that collected the rollout.
+        # အဆင့် ၃။ ကွန်ရက်ကို နည်းနည်းပဲ ပြင်တယ်။
+        # ကူညီတဲ့ တွန်းချက်ကို ပိုလုပ်အောင်၊ မကူညီတဲ့ တွန်းချက်ကို လျှော့အောင်။
+        # တစ်ခါတည်း ၂၀ ရာခိုင်နှုန်းထက် ပိုမပြောင်းရ။ ပြင်းပြင်းပြင်ရင် တိုင်ကို ပြုတ်ကျစေတယ်။
+        # Step 3. Change the network only a little.
+        # Helpful pushes become more likely, and unhelpful pushes become less likely.
+        # One update may not move a push by more than 20 percent. A bigger jump knocks the pole over.
         minibatch_start: int
         for _epoch_index in range(optimization_epochs):
             permutation: torch.Tensor = torch.randperm(rollout_length)
@@ -377,6 +393,10 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
                 clipped: torch.Tensor = probability_ratio.clamp(1.0 - clip_range, 1.0 + clip_range) * advantage_batch[minibatch_index]
                 surrogate: torch.Tensor = torch.min(unclipped, clipped)
                 value_loss: torch.Tensor = (value - return_batch[minibatch_index]).pow(2).mean()
+                # စုစုပေါင်းအမှားမှာ သုံးချက် ပါတယ်။
+                # ကူညီတဲ့ တွန်းချက်ကို ပိုလုပ်ရန်၊ ခန့်မှန်းဆုကို မှန်အောင်၊ အား အနည်းငယ် ကျပန်းကျန်အောင်။
+                # The total error has three parts.
+                # Make helpful pushes more likely, make the score guess accurate, and keep a little random force.
                 loss: torch.Tensor = -surrogate.mean() + VALUE_LOSS_COEFFICIENT * value_loss - entropy_coefficient * entropy.mean()
                 optimizer.zero_grad()
                 loss.backward()
