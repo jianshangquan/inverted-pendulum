@@ -5,7 +5,7 @@ train:
 	PYTHONUNBUFFERED=1 mjpython src/main.py
 
 resume:
-	PYTHONUNBUFFERED=1 mjpython src/main.py --resume output/cartpole.pt
+	PYTHONUNBUFFERED=1 mjpython src/main.py --resume output/cartpole.pt --steps 20000000
 
 watch:
 	mjpython src/main.py --watch

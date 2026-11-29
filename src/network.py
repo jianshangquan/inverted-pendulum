@@ -4,7 +4,7 @@ import torch
 import torch.nn as nn
 from torch.distributions import Normal
 
-from config import ACTION_SIZE, HIDDEN_SIZE, OBSERVATION_SIZE
+from config import ACTION_SIZE, HIDDEN_SIZE, INITIAL_LOG_STD, OBSERVATION_SIZE
 
 
 class ActorCritic(nn.Module):
@@ -17,7 +17,7 @@ class ActorCritic(nn.Module):
             nn.Tanh(),
         )
         self.actor_mean = nn.Linear(HIDDEN_SIZE, ACTION_SIZE)
-        self.actor_log_std = nn.Parameter(torch.zeros(ACTION_SIZE))
+        self.actor_log_std = nn.Parameter(torch.full((ACTION_SIZE,), INITIAL_LOG_STD))
         self.critic = nn.Linear(HIDDEN_SIZE, 1)
 
     def forward(self, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

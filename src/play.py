@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from action import observation_tensor, to_numpy_action
-from config import MAX_EPISODE_STEPS, PLAY_RESET_SECONDS
+from config import CONTROL_TIMESTEP, MAX_EPISODE_STEPS, PLAY_RESET_SECONDS
 from env import CartPoleEnv
 from network import ActorCritic
 
@@ -52,9 +52,8 @@ def play_policy(network: ActorCritic, device: torch.device) -> None:
     import mujoco.viewer
 
     env = CartPoleEnv()
-    control_dt = float(env.model.opt.timestep)
-    env.max_episode_steps = max(1, int(round(PLAY_RESET_SECONDS / control_dt)))
-    obs = env.reset()
+    env.max_episode_steps = max(1, int(round(PLAY_RESET_SECONDS / CONTROL_TIMESTEP)))
+    obs = env.reset(pole_angle=np.pi)
 
     print(f"MuJoCo viewer started. Episode timeout is about {PLAY_RESET_SECONDS / 60.0:.1f} minutes.")
     with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
@@ -63,14 +62,15 @@ def play_policy(network: ActorCritic, device: torch.device) -> None:
             state = observation_tensor(obs, device)
             with torch.no_grad():
                 action, _ = network.act_deterministic(state)
-            obs, _, terminated, truncated, _ = env.step(to_numpy_action(action))
+            obs, _, _, truncated, _ = env.step(to_numpy_action(action))
             viewer.sync()
 
-            if terminated or truncated:
-                obs = env.reset()
+            # Only restart on the long play timeout, not when the pole falls.
+            if truncated:
+                obs = env.reset(pole_angle=np.pi)
                 viewer.sync()
 
-            remaining = control_dt - (time.time() - started)
+            remaining = CONTROL_TIMESTEP - (time.time() - started)
             if remaining > 0:
                 time.sleep(remaining)
 
