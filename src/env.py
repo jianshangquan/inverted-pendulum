@@ -17,7 +17,7 @@ XML = ROOT.parent / "3d-model" / "cartpole.xml"
 PHYSICS_DT = 0.002
 CONTROL_DT = 0.02
 SUBSTEPS = int(round(CONTROL_DT / PHYSICS_DT))
-MAX_EPISODE_STEPS = 500  # 10 seconds
+MAX_EPISODE_STEPS = 750  # 15 seconds, long enough to swing up and hold
 OBS_DIM = 5
 
 
@@ -40,6 +40,7 @@ class CartPoleEnv:
         self.obs_dim = OBS_DIM
         self.act_dim = 1
         self.step_count = 0
+        self.caught = False
 
     def observation(self):
         angle = float(self.d.qpos[1])
@@ -54,18 +55,25 @@ class CartPoleEnv:
             dtype=np.float32,
         )
 
-    def reset(self, theta: float | None = None, explore: bool = True):
+    def reset(self, theta: float | None = None, explore: bool = True, cart: float | None = None, qvel=None):
         mujoco.mj_resetData(self.m, self.d)
+        # Default training start is hanging down. Callers that pass theta, cart,
+        # and qvel (the training schedule) set the state themselves.
         if theta is None:
-            theta = float(self.rng.uniform(-0.7, 0.7))
-        if explore:
-            self.d.qpos[0] = float(self.rng.uniform(-0.2, 0.2))
-            self.d.qvel[:] = self.rng.uniform(-0.15, 0.15, size=2)
-        else:
-            self.d.qpos[0] = 0.0
-            self.d.qvel[:] = 0.0
+            theta = np.pi
+            if explore:
+                theta += float(self.rng.uniform(-0.05, 0.05))
+        if cart is None:
+            cart = float(self.rng.uniform(-0.05, 0.05)) if explore else 0.0
+        if qvel is None:
+            qvel = self.rng.uniform(-0.05, 0.05, size=2) if explore else np.zeros(2)
+        self.d.qpos[0] = float(cart)
+        self.d.qvel[:] = np.asarray(qvel, dtype=np.float64)
         self.d.qpos[1] = float(theta)
         self.step_count = 0
+        # A start that is already near the top has to be held. A hanging start
+        # may swing freely until it first reaches the top.
+        self.caught = abs(wrap(float(theta))) < 0.7
         mujoco.mj_forward(self.m, self.d)
         return self.observation()
 
@@ -83,18 +91,23 @@ class CartPoleEnv:
         angle = wrap(float(self.d.qpos[1]))
         cart = float(self.d.qpos[0])
         omega = float(self.d.qvel[1])
-        # height is 0 hanging and 1 upright. Still poles near the top score higher
-        # than a fast swing through upright.
-        upright = (np.cos(angle) + 1.0) * 0.5
-        near = np.exp(-0.5 * (angle / 0.25) ** 2)
-        calm = np.exp(-0.5 * (omega / 1.5) ** 2)
-        reward = upright + near * calm - 0.1 * cart * cart - 0.01 * command * command
+        # Height alone paid the policy for whipping over the top. Multiply by
+        # how slowly the pole is moving, so the score stays near 0 until the
+        # pole is both up and settling, and stays near 1 only while it holds.
+        height = (np.cos(angle) + 1.0) * 0.5
+        slow = np.exp(-0.5 * (omega / 2.5) ** 2)
+        reward = height * slow - 0.02 * cart * cart - 0.001 * command * command
+        if abs(cart) > 1.35:
+            reward -= 0.5
 
-        fell = abs(angle) > 1.0
-        off_rail = abs(cart) > 1.25
+        # Once the pole has been near upright, falling over ends the episode.
+        # Continuing to swing through the top would otherwise keep scoring.
+        if abs(angle) < 0.5:
+            self.caught = True
+        fallen = self.caught and abs(angle) > 1.0
         timed_out = self.step_count >= MAX_EPISODE_STEPS
-        if fell or off_rail:
-            reward -= 1.0
-        return self.observation(), float(reward), bool(fell or off_rail), bool(timed_out and not fell and not off_rail), {
-            "upright": float(upright),
+        held = abs(angle) < np.deg2rad(15.0)
+        return self.observation(), float(reward), bool(fallen), bool(timed_out), {
+            "upright": float(height),
+            "held": float(held),
         }

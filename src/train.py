@@ -1,12 +1,14 @@
 """Train a cart-pole inverted pendulum with PPO.
 
 The scene is 3d-model/cartpole.xml. The cart-pole lives in env.py, the network
-in policy.py, and playback in play.py. Episodes start leaned over, up to about
-40 degrees, and the policy learns a cart force that catches the pole and holds
-it there. The episode ends if the pole falls past about 57 degrees or the cart
-leaves the rail.
+in policy.py, and playback in play.py. Every episode starts with the pole
+hanging straight down. The policy learns a cart force that swings it up and
+holds it there for the rest of the episode. Reward stays near zero while the
+pole is moving fast, and rises only while the pole is upright and settling.
 
-The checkpoint is src/cartpole.pt. Training prints to the terminal. Playback
+Training first practices holding a pole that is already near upright, then
+widens the starting angle until every episode begins hanging down. The
+checkpoint is src/cartpole.pt. Training prints to the terminal. Playback
 opens the MuJoCo viewer:
 
     python3 src/train.py
@@ -44,6 +46,42 @@ def _running_stats_update(mean, var, count, batch):
     return new_mean, m2 / total, total
 
 
+# The pole only learns to stay up if it practices from near the top first.
+# After that, the starting angle widens until training matches the real task:
+# every episode begins hanging down.
+BALANCE_STEPS = 200_000
+WIDEN_STEPS = 500_000
+
+
+def schedule_name(written: int) -> str:
+    if written < BALANCE_STEPS:
+        return "near upright"
+    if written < BALANCE_STEPS + WIDEN_STEPS:
+        return "widening"
+    return "hanging down"
+
+
+def sample_start(rng: np.random.Generator, written: int):
+    """Pole angle, cart position, and joint rates for one training episode."""
+    practicing_hold = written < BALANCE_STEPS or (
+        written < BALANCE_STEPS + WIDEN_STEPS and rng.random() < 0.3
+    )
+    if practicing_hold:
+        theta = float(rng.uniform(-0.5, 0.5))
+        rate = float(rng.uniform(-0.8, 0.8))
+    elif written < BALANCE_STEPS + WIDEN_STEPS:
+        blend = (written - BALANCE_STEPS) / WIDEN_STEPS
+        spread = 0.5 + blend * (np.pi - 0.5)
+        theta = float(rng.uniform(-spread, spread))
+        rate = float(rng.uniform(-0.8, 0.8))
+    else:
+        theta = float(np.pi + rng.uniform(-0.05, 0.05))
+        rate = float(rng.uniform(-0.2, 0.2))
+    cart = float(rng.uniform(-0.15, 0.15))
+    cart_rate = float(rng.uniform(-0.3, 0.3))
+    return theta, cart, np.array([cart_rate, rate], dtype=np.float64)
+
+
 def train(steps: int, save_path: Path, seed: int, resume: Path | None):
     env = CartPoleEnv(seed=seed)
     eval_env = CartPoleEnv(seed=seed + 1)
@@ -67,10 +105,23 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
     epochs = 4
     minibatch = 256
     clip = 0.2
+    # Small on purpose. A large entropy bonus keeps the cart force noisy, and a
+    # noisy force knocks the pole off the top as soon as it arrives.
     entropy_coef = 0.001
 
-    obs = env.reset()
     written = 0
+    phase = None
+
+    def begin_episode():
+        nonlocal phase
+        next_phase = schedule_name(written)
+        if next_phase != phase:
+            phase = next_phase
+            print(f"episodes start {phase}")
+        theta, cart, qvel = sample_start(env.rng, written)
+        return env.reset(theta=theta, cart=cart, qvel=qvel, explore=False)
+
+    obs = begin_episode()
     episode_return = 0.0
     episode_length = 0
     finished_returns = []
@@ -93,6 +144,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
         next_val_buf = np.zeros(n, dtype=np.float32)
         done_buf = np.zeros(n, dtype=np.float32)
         upright_buf = np.zeros(n, dtype=np.float32)
+        held_buf = np.zeros(n, dtype=np.float32)
 
         for t in range(n):
             raw_buf[t] = obs
@@ -122,6 +174,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
             next_val_buf[t] = next_value
             done_buf[t] = float(terminated)
             upright_buf[t] = info["upright"]
+            held_buf[t] = info["held"]
 
             episode_return += reward
             episode_length += 1
@@ -129,7 +182,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
                 finished_returns.append((episode_return, episode_length))
                 episode_return = 0.0
                 episode_length = 0
-                obs = env.reset()
+                obs = begin_episode()
             else:
                 obs = next_obs
 
@@ -178,23 +231,28 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
         print(
             f"update {update:4d}  steps {written:7d}  "
             f"return {mean_return:7.2f}  length {mean_length:6.1f}  "
-            f"upright {upright_buf.mean():.2f}  std {std:.2f}"
+            f"height {upright_buf.mean():.2f}  hold {held_buf.mean():.2f}  std {std:.2f}"
         )
 
         if update % 10 == 0:
             save_checkpoint(save_path, net, obs_mean, obs_var, env.obs_dim, env.act_dim)
             print(f"saved {save_path}")
-            lean, _, lean_end = rollout_policy(eval_env, net, obs_mean, obs_var, np.deg2rad(20.0), 8.0)
-            wide, _, wide_end = rollout_policy(eval_env, net, obs_mean, obs_var, np.deg2rad(40.0), 8.0)
-            score = 0.5 * upright_fraction(lean) + 0.5 * upright_fraction(wide)
+            hang, _, hang_end = rollout_policy(eval_env, net, obs_mean, obs_var, np.pi, 12.0)
+            lean, _, _ = rollout_policy(eval_env, net, obs_mean, obs_var, 0.35, 8.0)
+            score = upright_fraction(hang, 4.0)
+            lean_score = upright_fraction(lean, 4.0)
+            final = np.rad2deg(hang[-1]) if hang.size else float("nan")
+            # Holding from a lean has to stay strong while swing-up is learned,
+            # otherwise an early lucky swing replaces a policy that can balance.
+            rank = 0.35 * lean_score + 0.65 * score
             print(
                 f"eval    update {update:4d}  "
-                f"20 deg {upright_fraction(lean):.2f} ({np.rad2deg(lean[-1]) if lean.size else float('nan'):+.1f}, end {lean_end})  "
-                f"40 deg {upright_fraction(wide):.2f} ({np.rad2deg(wide[-1]) if wide.size else float('nan'):+.1f}, end {wide_end})"
+                f"hold from lean {lean_score:.2f}  "
+                f"from down, last 4s upright {score:.2f}  final {final:+.1f} deg  ended {hang_end}"
             )
-            if best is None or score > best["score"]:
+            if best is None or rank > best["score"]:
                 best = {
-                    "score": score,
+                    "score": rank,
                     "net": copy.deepcopy(net.state_dict()),
                     "obs_mean": obs_mean.copy(),
                     "obs_var": obs_var.copy(),
@@ -203,9 +261,9 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
             preview_policy(net, obs_mean, obs_var, update)
 
     if best is not None:
-        lean, _, _ = rollout_policy(eval_env, net, obs_mean, obs_var, np.deg2rad(20.0), 8.0)
-        wide, _, _ = rollout_policy(eval_env, net, obs_mean, obs_var, np.deg2rad(40.0), 8.0)
-        final_score = 0.5 * upright_fraction(lean) + 0.5 * upright_fraction(wide)
+        hang, _, _ = rollout_policy(eval_env, net, obs_mean, obs_var, np.pi, 12.0)
+        lean, _, _ = rollout_policy(eval_env, net, obs_mean, obs_var, 0.35, 8.0)
+        final_score = 0.35 * upright_fraction(lean, 4.0) + 0.65 * upright_fraction(hang, 4.0)
         if best["score"] > final_score:
             net.load_state_dict(best["net"])
             obs_mean = best["obs_mean"]
@@ -217,7 +275,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
 
 def main():
     parser = argparse.ArgumentParser(description="Train or play a cart-pole PPO policy")
-    parser.add_argument("--steps", type=int, default=200_000, help="control steps to train")
+    parser.add_argument("--steps", type=int, default=1_000_000, help="control steps to train")
     parser.add_argument("--save", type=Path, default=ROOT / "cartpole.pt")
     parser.add_argument("--play", type=Path, default=None, help="checkpoint to run in the viewer")
     parser.add_argument("--watch", action="store_true", help="run the saved policy in the viewer")
