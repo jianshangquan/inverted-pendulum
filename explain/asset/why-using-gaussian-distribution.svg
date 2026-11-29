@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="360" viewBox="0 0 860 360" role="img" aria-labelledby="title desc">
+  <title id="title">Why the policy uses a Gaussian distribution</title>
+  <desc id="desc">The network predicts a mean and standard deviation, samples a raw action from a Gaussian, squashes it with tanh, and sends a bounded action to MuJoCo.</desc>
+  <rect width="860" height="360" fill="#ffffff"/>
+  <text x="430" y="40" text-anchor="middle" font-family="Arial, sans-serif" font-size="24" font-weight="700" fill="#111827">Gaussian policy for continuous force</text>
+
+  <rect x="45" y="95" width="160" height="95" rx="14" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+  <text x="125" y="130" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#0c4a6e">Network</text>
+  <text x="125" y="158" text-anchor="middle" font-family="Arial, sans-serif" font-size="15" fill="#0c4a6e">predicts mean</text>
+  <text x="125" y="178" text-anchor="middle" font-family="Arial, sans-serif" font-size="15" fill="#0c4a6e">and std</text>
+
+  <path d="M215 142 L280 142" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="295" y="82" width="210" height="120" rx="14" fill="#f3e8ff" stroke="#7c3aed" stroke-width="2"/>
+  <path d="M320 168 C345 166, 362 157, 377 136 C393 113, 407 98, 430 98 C453 98, 467 113, 483 136 C498 157, 515 166, 540 168"
+        fill="none" stroke="#7c3aed" stroke-width="4"/>
+  <text x="400" y="225" text-anchor="middle" font-family="Arial, sans-serif" font-size="16" fill="#4c1d95">sample raw_action</text>
+
+  <path d="M520 142 L585 142" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="600" y="95" width="110" height="95" rx="14" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="655" y="132" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#14532d">tanh</text>
+  <text x="655" y="160" text-anchor="middle" font-family="Arial, sans-serif" font-size="15" fill="#14532d">bounds to</text>
+  <text x="655" y="180" text-anchor="middle" font-family="Arial, sans-serif" font-size="15" fill="#14532d">-1 to +1</text>
+
+  <path d="M720 142 L785 142" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="745" y="228" width="70" height="18" rx="9" fill="#111827"/>
+  <circle cx="765" cy="228" r="20" fill="#f59e0b" stroke="#92400e" stroke-width="3"/>
+  <line x1="765" y1="208" x2="765" y2="145" stroke="#92400e" stroke-width="5"/>
+  <circle cx="765" cy="145" r="8" fill="#92400e"/>
+  <text x="765" y="285" text-anchor="middle" font-family="Arial, sans-serif" font-size="16" fill="#111827">MuJoCo cart force</text>
+
+  <text x="430" y="285" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" fill="#111827">Exploration during training: try nearby pushes, not only one fixed push.</text>
+  <text x="430" y="315" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" fill="#111827">PPO can score each sampled push with log_prob and improve the policy.</text>
+
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#374151"/>
+    </marker>
+  </defs>
+</svg>

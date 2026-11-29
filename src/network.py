@@ -26,6 +26,21 @@ class ActorCritic(nn.Module):
         state_value = self.critic(shared_features)
         return action_mean, state_value
 
+
+
+
+    # This function is the Actor's action-selection mechanism in PPO.
+    
+    # Its job is to:
+    # 1. Receive the current pole state.
+    # 2. Predict the Gaussian distribution's mean.
+    # 3. Get the standard deviation.
+    # 4. Construct a Gaussian distribution.
+    # 5. Sample an action.
+    # 6. Apply tanh to limit the action between -1 and +1.
+    # 7. Calculate the action's log probability.
+    # 8. Return the action and other information needed for PPO training.
+    # Let's go through every line using numerical examples.
     def get_action_and_value(
         self,
         observation: torch.Tensor,

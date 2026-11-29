@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="360" viewBox="0 0 760 360" role="img" aria-labelledby="title desc">
+  <title id="title">Standard deviation on a bell curve</title>
+  <desc id="desc">A bell curve showing the mean in the center, one standard deviation on each side, and wider or narrower spread.</desc>
+  <rect width="760" height="360" fill="#ffffff"/>
+  <line x1="70" y1="285" x2="700" y2="285" stroke="#1f2937" stroke-width="2"/>
+  <path d="M80 285 C150 282, 190 265, 230 215 C270 165, 300 82, 380 82 C460 82, 490 165, 530 215 C570 265, 610 282, 680 285"
+        fill="none" stroke="#2563eb" stroke-width="5"/>
+  <path d="M230 285 C270 165, 300 82, 380 82 C460 82, 490 165, 530 285 Z"
+        fill="#93c5fd" fill-opacity="0.35"/>
+  <line x1="380" y1="82" x2="380" y2="300" stroke="#111827" stroke-width="3"/>
+  <line x1="230" y1="215" x2="230" y2="300" stroke="#2563eb" stroke-width="3" stroke-dasharray="8 8"/>
+  <line x1="530" y1="215" x2="530" y2="300" stroke="#2563eb" stroke-width="3" stroke-dasharray="8 8"/>
+  <line x1="80" y1="285" x2="80" y2="300" stroke="#6b7280" stroke-width="2"/>
+  <line x1="680" y1="285" x2="680" y2="300" stroke="#6b7280" stroke-width="2"/>
+  <text x="380" y="325" text-anchor="middle" font-family="Arial, sans-serif" font-size="18" fill="#111827">mean</text>
+  <text x="230" y="325" text-anchor="middle" font-family="Arial, sans-serif" font-size="18" fill="#2563eb">-1 SD</text>
+  <text x="530" y="325" text-anchor="middle" font-family="Arial, sans-serif" font-size="18" fill="#2563eb">+1 SD</text>
+  <text x="380" y="45" text-anchor="middle" font-family="Arial, sans-serif" font-size="24" font-weight="700" fill="#111827">Standard deviation measures spread</text>
+  <text x="380" y="255" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" fill="#1e40af">About 68% of normal samples fall within 1 SD of the mean</text>
+  <text x="115" y="160" font-family="Arial, sans-serif" font-size="16" fill="#6b7280">far below mean</text>
+  <text x="560" y="160" font-family="Arial, sans-serif" font-size="16" fill="#6b7280">far above mean</text>
+</svg>
