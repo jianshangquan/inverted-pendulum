@@ -165,6 +165,7 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None) -> None:
     """
     environment = CartPoleEnv(seed=seed)
     evaluation_environment = CartPoleEnv(seed=seed + 1)
+    # torch.manual_seed(seed) fixes PyTorch's random number generator so the same --seed produces the same training run.
     torch.manual_seed(seed)
     device = torch.device("cpu")
     network = ActorCritic(environment.observation_size, environment.action_size).to(device)
