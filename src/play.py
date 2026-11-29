@@ -14,36 +14,47 @@ from network import ActorCritic
 def rollout_policy(
     network: ActorCritic,
     device: torch.device,
-    episodes: int = 1,
+    episode_count: int = 1,
 ) -> tuple[float, float]:
-    env = CartPoleEnv()
-    rewards: list[float] = []
-    lengths: list[int] = []
+    environment = CartPoleEnv()
+    episode_rewards: list[float] = []
+    episode_lengths: list[int] = []
 
-    for _ in range(episodes):
-        obs = env.reset()
-        episode_reward = 0.0
-        episode_length = 0
+    for _ in range(episode_count):
+        environment.reset()
+        observation = environment.get_observation()
+        current_episode_reward = 0.0
+        current_episode_length = 0
 
         for _ in range(MAX_EPISODE_STEPS):
-            state = observation_tensor(obs, device)
+            observation_as_tensor = observation_tensor(observation, device)
             with torch.no_grad():
-                action, _ = network.act_deterministic(state)
-            obs, reward, terminated, truncated, _ = env.step(to_numpy_action(action))
-            episode_reward += reward
-            episode_length += 1
+                action, _ = network.act_deterministic(observation_as_tensor)
+            observation, reward, terminated, truncated, _ = environment.step(
+                to_numpy_action(action)
+            )
+            current_episode_reward += reward
+            current_episode_length += 1
             if terminated or truncated:
                 break
 
-        rewards.append(episode_reward)
-        lengths.append(episode_length)
+        episode_rewards.append(current_episode_reward)
+        episode_lengths.append(current_episode_length)
 
-    env.close()
-    return float(np.mean(rewards)), float(np.mean(lengths))
+    environment.close()
+    return float(np.mean(episode_rewards)), float(np.mean(episode_lengths))
 
 
-def check_policy(network: ActorCritic, device: torch.device, episodes: int = 5) -> bool:
-    average_reward, average_length = rollout_policy(network, device, episodes=episodes)
+def check_policy(
+    network: ActorCritic,
+    device: torch.device,
+    episode_count: int = 5,
+) -> bool:
+    average_reward, average_length = rollout_policy(
+        network,
+        device,
+        episode_count=episode_count,
+    )
     print(f"check average_reward={average_reward:.2f} average_length={average_length:.1f}")
     return True
 
@@ -51,27 +62,32 @@ def check_policy(network: ActorCritic, device: torch.device, episodes: int = 5) 
 def play_policy(network: ActorCritic, device: torch.device) -> None:
     import mujoco.viewer
 
-    env = CartPoleEnv()
-    env.max_episode_steps = max(1, int(round(PLAY_RESET_SECONDS / CONTROL_TIMESTEP)))
-    obs = env.reset(pole_angle=np.pi)
+    environment = CartPoleEnv()
+    environment.max_episode_steps = max(1, int(round(PLAY_RESET_SECONDS / CONTROL_TIMESTEP)))
+    environment.reset(pole_angle=np.pi)
+    observation = environment.get_observation()
 
-    print(f"MuJoCo viewer started. Episode timeout is about {PLAY_RESET_SECONDS / 60.0:.1f} minutes.")
-    with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+    print(
+        f"MuJoCo viewer started. Episode timeout is about "
+        f"{PLAY_RESET_SECONDS / 60.0:.1f} minutes."
+    )
+    with mujoco.viewer.launch_passive(environment.model, environment.data) as viewer:
         while viewer.is_running():
-            started = time.time()
-            state = observation_tensor(obs, device)
+            step_started_at = time.time()
+            observation_as_tensor = observation_tensor(observation, device)
             with torch.no_grad():
-                action, _ = network.act_deterministic(state)
-            obs, _, _, truncated, _ = env.step(to_numpy_action(action))
+                action, _ = network.act_deterministic(observation_as_tensor)
+            observation, _, _, truncated, _ = environment.step(to_numpy_action(action))
             viewer.sync()
 
             # Only restart on the long play timeout, not when the pole falls.
             if truncated:
-                obs = env.reset(pole_angle=np.pi)
+                environment.reset(pole_angle=np.pi)
+                observation = environment.get_observation()
                 viewer.sync()
 
-            remaining = CONTROL_TIMESTEP - (time.time() - started)
-            if remaining > 0:
-                time.sleep(remaining)
+            remaining_sleep_time = CONTROL_TIMESTEP - (time.time() - step_started_at)
+            if remaining_sleep_time > 0:
+                time.sleep(remaining_sleep_time)
 
-    env.close()
+    environment.close()

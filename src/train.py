@@ -31,75 +31,86 @@ from config import (
     VALUE_COEFFICIENT,
     WIDEN_TIMESTEPS,
 )
+from device import training_device as choose_training_device
 from env import CartPoleEnv, wrap
 from network import ActorCritic
 
 
 def calculate_gae(
-    rewards: torch.Tensor,
-    terminations: torch.Tensor,
-    values: torch.Tensor,
-    next_values: torch.Tensor,
+    reward_batch: torch.Tensor,
+    termination_batch: torch.Tensor,
+    value_batch: torch.Tensor,
+    next_value_batch: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    advantages = torch.zeros_like(rewards)
-    last_gae = 0.0
+    advantage_batch = torch.zeros_like(reward_batch)
+    credit_from_later_steps = 0.0
 
-    for t in reversed(range(len(rewards))):
-        # terminations cut credit across falls.
-        # next_values already use 0 after a fall, or V(s') after a timeout/continue.
-        next_non_terminal = 1.0 - terminations[t]
-        delta = rewards[t] + GAMMA * next_values[t] * next_non_terminal - values[t]
-        last_gae = delta + GAMMA * GAE_LAMBDA * next_non_terminal * last_gae
-        advantages[t] = last_gae
+    for time_index in reversed(range(len(reward_batch))):
+        # A fall cuts future credit. next_value_batch is already 0 after a fall,
+        # or the critic value of the next state after a timeout or continue.
+        next_state_still_counts = 1.0 - termination_batch[time_index]
+        better_than_expected = (
+            reward_batch[time_index]
+            + GAMMA * next_value_batch[time_index] * next_state_still_counts
+            - value_batch[time_index]
+        )
+        credit_from_later_steps = (
+            better_than_expected
+            + GAMMA * GAE_LAMBDA * next_state_still_counts * credit_from_later_steps
+        )
+        advantage_batch[time_index] = credit_from_later_steps
 
-    returns = advantages + values
-    return advantages, returns
+    return_batch = advantage_batch + value_batch
+    return advantage_batch, return_batch
 
 
 def ppo_update(
     network: ActorCritic,
     optimizer: optim.Optimizer,
-    states: torch.Tensor,
-    raw_actions: torch.Tensor,
-    old_log_probs: torch.Tensor,
-    advantages: torch.Tensor,
-    returns: torch.Tensor,
+    observation_batch: torch.Tensor,
+    raw_action_batch: torch.Tensor,
+    old_log_probability_batch: torch.Tensor,
+    advantage_batch: torch.Tensor,
+    return_batch: torch.Tensor,
 ) -> None:
-    total_samples = len(states)
+    total_sample_count = len(observation_batch)
 
     for _ in range(UPDATE_EPOCHS):
-        indices = torch.randperm(total_samples, device=states.device)
+        shuffled_sample_order = torch.randperm(total_sample_count, device=observation_batch.device)
 
-        for start in range(0, total_samples, MINIBATCH_SIZE):
-            batch_indices = indices[start : start + MINIBATCH_SIZE]
+        for minibatch_start in range(0, total_sample_count, MINIBATCH_SIZE):
+            minibatch_indices = shuffled_sample_order[minibatch_start : minibatch_start + MINIBATCH_SIZE]
 
-            batch_states = states[batch_indices]
-            batch_actions = raw_actions[batch_indices]
-            batch_old_log_probs = old_log_probs[batch_indices]
-            batch_advantages = advantages[batch_indices]
-            batch_returns = returns[batch_indices]
+            minibatch_observations = observation_batch[minibatch_indices]
+            minibatch_raw_actions = raw_action_batch[minibatch_indices]
+            minibatch_old_log_probabilities = old_log_probability_batch[minibatch_indices]
+            minibatch_advantages = advantage_batch[minibatch_indices]
+            minibatch_returns = return_batch[minibatch_indices]
 
-            _, _, new_log_probs, entropy, new_values = network.get_action_and_value(
-                batch_states,
-                batch_actions,
+            _, _, new_log_probabilities, entropy, new_values = network.get_action_and_value(
+                minibatch_observations,
+                minibatch_raw_actions,
             )
 
-            ratio = torch.exp(new_log_probs - batch_old_log_probs)
-            batch_advantages = (batch_advantages - batch_advantages.mean()) / (
-                batch_advantages.std(unbiased=False) + 1e-8
+            probability_ratio = torch.exp(new_log_probabilities - minibatch_old_log_probabilities)
+            minibatch_advantages = (minibatch_advantages - minibatch_advantages.mean()) / (
+                minibatch_advantages.std(unbiased=False) + 1e-8
             )
 
-            policy_loss_1 = ratio * batch_advantages
-            policy_loss_2 = torch.clamp(ratio, 1.0 - CLIP_EPSILON, 1.0 + CLIP_EPSILON) * batch_advantages
-            actor_loss = -torch.minimum(policy_loss_1, policy_loss_2).mean()
+            unclipped_policy_objective = probability_ratio * minibatch_advantages
+            clipped_policy_objective = (
+                torch.clamp(probability_ratio, 1.0 - CLIP_EPSILON, 1.0 + CLIP_EPSILON)
+                * minibatch_advantages
+            )
+            actor_loss = -torch.minimum(unclipped_policy_objective, clipped_policy_objective).mean()
 
-            critic_loss = VALUE_COEFFICIENT * (batch_returns - new_values).pow(2).mean()
+            critic_loss = VALUE_COEFFICIENT * (minibatch_returns - new_values).pow(2).mean()
             entropy_bonus = entropy.mean()
 
-            loss = actor_loss + critic_loss - ENTROPY_COEFFICIENT * entropy_bonus
+            total_loss = actor_loss + critic_loss - ENTROPY_COEFFICIENT * entropy_bonus
 
             optimizer.zero_grad()
-            loss.backward()
+            total_loss.backward()
             nn.utils.clip_grad_norm_(network.parameters(), MAX_GRAD_NORM)
             optimizer.step()
 
@@ -113,131 +124,172 @@ def train(
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    device = torch.device("cpu")
-    env = CartPoleEnv()
-    evaluation_env = CartPoleEnv()
-    network = initial_network.to(device) if initial_network is not None else ActorCritic().to(device)
-    network.train()
-    optimizer = optim.Adam(network.parameters(), lr=LEARNING_RATE)
+    selected_device = choose_training_device()
+    environment = CartPoleEnv()
+    evaluation_environment = CartPoleEnv()
+    network: ActorCritic = (
+        initial_network.to(selected_device)
+        if initial_network is not None
+        else ActorCritic().to(selected_device)
+    )
+    network.train()  # switch to training mode
+    optimizer: optim.Optimizer = optim.Adam(network.parameters(), lr=LEARNING_RATE)
 
-    global_step = 0
-    episode_reward = 0.0
-    episode_rewards: list[float] = []
+    completed_control_steps = 0
+    current_episode_reward = 0.0
+    finished_episode_rewards: list[float] = []
     best_evaluation_score = float("-inf")
-    best_state_dict = copy.deepcopy(network.state_dict())
-    update_index = 0
+    best_network_weights = copy.deepcopy(network.state_dict())
+    completed_ppo_updates = 0
 
-    def sample_start_angle(step: int) -> float:
-        if step < BALANCE_TIMESTEPS:
+    def sample_start_angle(completed_steps: int) -> float:
+        if completed_steps < BALANCE_TIMESTEPS:
             return float(np.random.uniform(-BALANCE_ANGLE_SPREAD, BALANCE_ANGLE_SPREAD))
-        if step < BALANCE_TIMESTEPS + WIDEN_TIMESTEPS:
-            blend = (step - BALANCE_TIMESTEPS) / WIDEN_TIMESTEPS
-            spread = BALANCE_ANGLE_SPREAD + blend * (np.pi - BALANCE_ANGLE_SPREAD)
-            return float(np.random.uniform(-spread, spread))
+        if completed_steps < BALANCE_TIMESTEPS + WIDEN_TIMESTEPS:
+            widening_progress = (completed_steps - BALANCE_TIMESTEPS) / WIDEN_TIMESTEPS
+            angle_spread = BALANCE_ANGLE_SPREAD + widening_progress * (np.pi - BALANCE_ANGLE_SPREAD)
+            return float(np.random.uniform(-angle_spread, angle_spread))
         return float(np.pi + np.random.uniform(-DOWNWARD_ANGLE_NOISE, DOWNWARD_ANGLE_NOISE))
 
-    def evaluate_from_downward(episodes: int = 3) -> float:
-        was_training = network.training
+    def evaluate_from_downward(evaluation_episode_count: int = 3) -> float:
+        was_in_training_mode = network.training
         network.eval()
-        scores: list[float] = []
+        evaluation_scores: list[float] = []
         try:
-            for _ in range(episodes):
-                observation = evaluation_env.reset(pole_angle=np.pi)
+            for _ in range(evaluation_episode_count):
+                evaluation_environment.reset(pole_angle=np.pi)
+                observation = evaluation_environment.get_observation()
                 upright_history: list[float] = []
-                for _ in range(evaluation_env.max_episode_steps):
-                    state_tensor = observation_tensor(observation, device)
+                for _ in range(evaluation_environment.max_episode_steps):
+                    observation_as_tensor = observation_tensor(observation, selected_device)
                     with torch.no_grad():
-                        action, _ = network.act_deterministic(state_tensor)
-                    observation, _, terminated, truncated, _ = evaluation_env.step(to_numpy_action(action))
-                    pole_angle = wrap(float(evaluation_env.data.qpos[1]))
+                        action, _ = network.act_deterministic(observation_as_tensor)
+                    observation, _, terminated, truncated, _ = evaluation_environment.step(
+                        to_numpy_action(action)
+                    )
+                    pole_angle = wrap(float(evaluation_environment.data.qpos[1]))
                     upright_history.append(float(abs(pole_angle) < EVALUATION_UPRIGHT_ANGLE))
                     if terminated or truncated:
                         break
-                tail = upright_history[-200:]
-                scores.append(float(np.mean(tail)) if tail else 0.0)
+                final_window = upright_history[-200:]
+                evaluation_scores.append(float(np.mean(final_window)) if final_window else 0.0)
         finally:
-            network.train(was_training)
-        return float(np.mean(scores))
+            network.train(was_in_training_mode)
+        return float(np.mean(evaluation_scores))
 
-    def maybe_update_best(score: float) -> None:
-        nonlocal best_evaluation_score, best_state_dict
-        if score > best_evaluation_score:
-            best_evaluation_score = score
-            best_state_dict = copy.deepcopy(network.state_dict())
+    def maybe_update_best(evaluation_score: float) -> None:
+        nonlocal best_evaluation_score, best_network_weights
+        if evaluation_score > best_evaluation_score:
+            best_evaluation_score = evaluation_score
+            best_network_weights = copy.deepcopy(network.state_dict())
             save_checkpoint(checkpoint_path, network)
             print(
-                f"best_policy_updated total_steps={global_step} "
+                f"best_policy_updated total_steps={completed_control_steps} "
                 f"evaluation_score={best_evaluation_score:.3f} path={checkpoint_path}"
             )
 
-    obs = env.reset(pole_angle=sample_start_angle(global_step))
+    environment.reset(pole_angle=sample_start_angle(completed_control_steps))
+    observation: np.ndarray = environment.get_observation()
     print(
-        f"cart-pole PPO force±{env.force_limit:.0f}N "
+        f"cart-pole PPO force±{environment.force_limit:.0f}N "
         f"control={CONTROL_TIMESTEP:.3f}s "
-        f"steps={total_timesteps} device={device}"
+        f"steps={total_timesteps} device={selected_device}"
     )
 
-    while global_step < total_timesteps:
-        states: list[np.ndarray] = []
-        raw_actions: list[np.ndarray] = []
-        log_probs: list[float] = []
-        rewards: list[float] = []
-        terminations: list[float] = []
-        values: list[float] = []
-        next_values: list[float] = []
+    while completed_control_steps < total_timesteps:
+        observation_buffer: list[np.ndarray] = []
+        raw_action_buffer: list[np.ndarray] = []
+        log_probability_buffer: list[float] = []
+        reward_buffer: list[float] = []
+        termination_buffer: list[float] = []
+        value_buffer: list[float] = []
+        next_value_buffer: list[float] = []
 
         for _ in range(ROLLOUT_STEPS):
-            state_tensor = observation_tensor(obs, device)
+            observation_as_tensor = observation_tensor(observation, selected_device)
 
             with torch.no_grad():
-                action, raw_action, log_prob, _, value = network.get_action_and_value(state_tensor)
+                action, raw_action, log_probability, _, value_estimate = network.get_action_and_value(
+                    observation_as_tensor
+                )
 
-            next_obs, reward, terminated, truncated, _ = env.step(to_numpy_action(action))
-            done = terminated or truncated
+            next_observation, reward, terminated, truncated, _ = environment.step(
+                to_numpy_action(action)
+            )
+            episode_finished = terminated or truncated
 
             if terminated:
                 bootstrap_value = 0.0
             else:
-                next_state_tensor = observation_tensor(next_obs, device)
+                next_observation_as_tensor = observation_tensor(next_observation, selected_device)
                 with torch.no_grad():
-                    _, next_value_tensor = network(next_state_tensor)
-                bootstrap_value = float(next_value_tensor.item())
+                    _, next_value_estimate = network(next_observation_as_tensor)
+                bootstrap_value = float(next_value_estimate.item())
 
-            states.append(obs)
-            raw_actions.append(raw_action.cpu().numpy()[0])
-            log_probs.append(float(log_prob.item()))
-            rewards.append(reward)
-            terminations.append(float(terminated))
-            values.append(float(value.item()))
-            next_values.append(bootstrap_value)
+            observation_buffer.append(observation)
+            raw_action_buffer.append(raw_action.cpu().numpy()[0])
+            log_probability_buffer.append(float(log_probability.item()))
+            reward_buffer.append(reward)
+            termination_buffer.append(float(terminated))
+            value_buffer.append(float(value_estimate.item()))
+            next_value_buffer.append(bootstrap_value)
 
-            obs = next_obs
-            episode_reward += reward
-            global_step += 1
+            observation = next_observation
+            current_episode_reward += reward
+            completed_control_steps += 1
 
-            if done:
-                episode_rewards.append(episode_reward)
-                average_reward = float(np.mean(episode_rewards[-20:]))
+            if episode_finished:
+                finished_episode_rewards.append(current_episode_reward)
+                average_recent_reward = float(np.mean(finished_episode_rewards[-20:]))
                 print(
-                    f"step={global_step} "
-                    f"episode_reward={episode_reward:.2f} "
-                    f"average_reward={average_reward:.2f}"
+                    f"step={completed_control_steps} "
+                    f"episode_reward={current_episode_reward:.2f} "
+                    f"average_reward={average_recent_reward:.2f}"
                 )
-                episode_reward = 0.0
-                obs = env.reset(pole_angle=sample_start_angle(global_step))
+                current_episode_reward = 0.0
+                environment.reset(pole_angle=sample_start_angle(completed_control_steps))
+                observation = environment.get_observation()
 
-            if global_step >= total_timesteps:
+            if completed_control_steps >= total_timesteps:
                 break
 
-        state_batch = torch.as_tensor(np.array(states), dtype=torch.float32, device=device)
-        raw_action_batch = torch.as_tensor(np.array(raw_actions), dtype=torch.float32, device=device)
-        old_log_prob_batch = torch.as_tensor(log_probs, dtype=torch.float32, device=device)
-        reward_batch = torch.as_tensor(rewards, dtype=torch.float32, device=device)
-        termination_batch = torch.as_tensor(terminations, dtype=torch.float32, device=device)
-        value_batch = torch.as_tensor(values, dtype=torch.float32, device=device)
-        next_value_batch = torch.as_tensor(next_values, dtype=torch.float32, device=device)
+        observation_batch = torch.as_tensor(
+            np.array(observation_buffer),
+            dtype=torch.float32,
+            device=selected_device,
+        )
+        raw_action_batch = torch.as_tensor(
+            np.array(raw_action_buffer),
+            dtype=torch.float32,
+            device=selected_device,
+        )
+        old_log_probability_batch = torch.as_tensor(
+            log_probability_buffer,
+            dtype=torch.float32,
+            device=selected_device,
+        )
+        reward_batch = torch.as_tensor(
+            reward_buffer,
+            dtype=torch.float32,
+            device=selected_device,
+        )
+        termination_batch = torch.as_tensor(
+            termination_buffer,
+            dtype=torch.float32,
+            device=selected_device,
+        )
+        value_batch = torch.as_tensor(
+            value_buffer,
+            dtype=torch.float32,
+            device=selected_device,
+        )
+        next_value_batch = torch.as_tensor(
+            next_value_buffer,
+            dtype=torch.float32,
+            device=selected_device,
+        )
 
-        advantages, returns = calculate_gae(
+        advantage_batch, return_batch = calculate_gae(
             reward_batch,
             termination_batch,
             value_batch,
@@ -247,26 +299,28 @@ def train(
         ppo_update(
             network,
             optimizer,
-            state_batch,
+            observation_batch,
             raw_action_batch,
-            old_log_prob_batch,
-            advantages,
-            returns,
+            old_log_probability_batch,
+            advantage_batch,
+            return_batch,
         )
-        update_index += 1
+        completed_ppo_updates += 1
 
-        print(f"ppo_update_completed total_steps={global_step}")
+        print(f"ppo_update_completed total_steps={completed_control_steps}")
 
-        if update_index % EVALUATION_INTERVAL == 0 or global_step >= total_timesteps:
+        if completed_ppo_updates % EVALUATION_INTERVAL == 0 or completed_control_steps >= total_timesteps:
             evaluation_score = evaluate_from_downward()
-            print(f"evaluation_from_downward total_steps={global_step} score={evaluation_score:.3f}")
+            print(
+                f"evaluation_from_downward total_steps={completed_control_steps} "
+                f"score={evaluation_score:.3f}"
+            )
             maybe_update_best(evaluation_score)
 
-
-    network.load_state_dict(best_state_dict)
+    network.load_state_dict(best_network_weights)
     save_checkpoint(checkpoint_path, network)
     print(f"best_policy_restored evaluation_score={best_evaluation_score:.3f}")
-    print(f"checkpoint_saved total_steps={global_step} path={checkpoint_path}")
-    env.close()
-    evaluation_env.close()
+    print(f"checkpoint_saved total_steps={completed_control_steps} path={checkpoint_path}")
+    environment.close()
+    evaluation_environment.close()
     return network
