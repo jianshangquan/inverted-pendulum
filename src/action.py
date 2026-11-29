@@ -43,8 +43,11 @@ def deterministic_action(
     """
     scaled_observation: np.ndarray = normalize(observation, mean, variance)
     with torch.no_grad():
-        one_row: torch.Tensor = torch.as_tensor(scaled_observation).unsqueeze(0)
+        # သင်နေစဉ် ကွန်ရက်က Apple GPU ပေါ်မှာ ရှိတယ်။ စမ်းသပ်ဂဏန်းကို အဲဒီနေရာပို့ပြီး အဖြေကို CPU ပြန်ယူတယ်။
+        # During training the network lives on the Apple GPU. Send the test numbers there, then bring the answer back to the CPU.
+        network_device: torch.device = next(network.parameters()).device
+        one_row: torch.Tensor = torch.as_tensor(scaled_observation, device=network_device).unsqueeze(0)
         mean_push: torch.Tensor = network.forward(one_row)[0]
         limited_push: torch.Tensor = mean_push.squeeze(0).clamp(-ACTION_COMMAND_LIMIT, ACTION_COMMAND_LIMIT)
-        push: np.ndarray = limited_push.numpy()
+        push: np.ndarray = limited_push.cpu().numpy()
     return np.asarray(push, dtype=np.float32)
