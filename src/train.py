@@ -1,9 +1,10 @@
 """Train a cart-pole inverted pendulum with PPO.
 
-The scene is 3d-model/cartpole.xml. The pole is hinged to a cart on a rail.
-Upright is unstable. Episodes start leaned over, up to about 40 degrees, and
-the policy learns a cart force that catches the pole and holds it there. The
-episode ends if the pole falls past about 57 degrees or the cart leaves the rail.
+The scene is 3d-model/cartpole.xml. The cart-pole lives in env.py, the network
+in policy.py, and playback in play.py. Episodes start leaned over, up to about
+40 degrees, and the policy learns a cart force that catches the pole and holds
+it there. The episode ends if the pole falls past about 57 degrees or the cart
+leaves the rail.
 
 The checkpoint is src/cartpole.pt. Training prints to the terminal. Playback
 opens the MuJoCo viewer:
@@ -19,26 +20,15 @@ from __future__ import annotations
 
 import argparse
 import copy
-import sys
-import time
 from pathlib import Path
 
-import mujoco
 import numpy as np
 import torch
 from torch import nn
 
-ROOT = Path(__file__).resolve().parent
-XML = ROOT.parent / "3d-model" / "cartpole.xml"
-
-PHYSICS_DT = 0.002
-CONTROL_DT = 0.02
-SUBSTEPS = int(round(CONTROL_DT / PHYSICS_DT))
-MAX_EPISODE_STEPS = 500  # 10 seconds
-
-# Observation: cart position, cart velocity, sin(pole), cos(pole), pole rate.
-# Pole angle is 0 upright and positive when the pole leans toward +x.
-OBS_DIM = 5
+from env import CONTROL_DT, ROOT, CartPoleEnv
+from play import check_policy, play, preview_policy, rollout_policy, upright_fraction
+from policy import ActorCritic, load_policy, normalize, save_checkpoint
 
 
 def _running_stats_update(mean, var, count, batch):
@@ -52,260 +42,6 @@ def _running_stats_update(mean, var, count, batch):
     m_b = batch_var * batch_count
     m2 = m_a + m_b + delta**2 * count * batch_count / total
     return new_mean, m2 / total, total
-
-
-def wrap(angle: float) -> float:
-    return float((angle + np.pi) % (2 * np.pi) - np.pi)
-
-
-class ActorCritic(nn.Module):
-    """Separate actor and critic so the value scale does not drown the policy."""
-
-    def __init__(self, obs_dim: int, act_dim: int):
-        super().__init__()
-        self.actor = nn.Sequential(
-            nn.Linear(obs_dim, 128),
-            nn.ELU(),
-            nn.Linear(128, 128),
-            nn.ELU(),
-            nn.Linear(128, act_dim),
-        )
-        self.critic = nn.Sequential(
-            nn.Linear(obs_dim, 128),
-            nn.ELU(),
-            nn.Linear(128, 128),
-            nn.ELU(),
-            nn.Linear(128, 1),
-        )
-        nn.init.zeros_(self.actor[-1].weight)
-        nn.init.zeros_(self.actor[-1].bias)
-        self.log_std = nn.Parameter(torch.full((act_dim,), -0.8))
-
-    def forward(self, obs: torch.Tensor):
-        return self.actor(obs), self.critic(obs).squeeze(-1)
-
-    def _dist(self, mean: torch.Tensor):
-        std = self.log_std.clamp(-2.5, 0.5).exp()
-        return torch.distributions.Normal(mean, std)
-
-    def evaluate(self, obs: torch.Tensor, action: torch.Tensor):
-        mean, value = self.forward(obs)
-        dist = self._dist(mean)
-        log_prob = dist.log_prob(action).sum(-1)
-        entropy = dist.entropy().sum(-1)
-        return log_prob, entropy, value
-
-
-class CartPoleEnv:
-    """One cart-pole. Action is a force command in [-1, 1]."""
-
-    def __init__(self, xml_path: Path = XML, seed: int = 0):
-        self.m = mujoco.MjModel.from_xml_path(str(xml_path))
-        self.d = mujoco.MjData(self.m)
-        if abs(float(self.m.opt.timestep) - PHYSICS_DT) > 1e-9:
-            raise RuntimeError(f"model timestep is {self.m.opt.timestep}, expected {PHYSICS_DT}")
-        if self.m.nu != 1:
-            raise RuntimeError(f"expected 1 actuator, model has {self.m.nu}")
-        self.force = float(self.m.actuator_ctrlrange[0, 1])
-        self.rng = np.random.default_rng(seed)
-        self.obs_dim = OBS_DIM
-        self.act_dim = 1
-        self.step_count = 0
-
-    def observation(self):
-        angle = float(self.d.qpos[1])
-        obs = np.array(
-            [
-                self.d.qpos[0],
-                self.d.qvel[0],
-                np.sin(angle),
-                np.cos(angle),
-                self.d.qvel[1],
-            ],
-            dtype=np.float32,
-        )
-        return obs
-
-    def reset(self, theta: float | None = None, explore: bool = True):
-        mujoco.mj_resetData(self.m, self.d)
-        if theta is None:
-            theta = float(self.rng.uniform(-0.7, 0.7))
-        if explore:
-            self.d.qpos[0] = float(self.rng.uniform(-0.2, 0.2))
-            self.d.qvel[:] = self.rng.uniform(-0.15, 0.15, size=2)
-        else:
-            self.d.qpos[0] = 0.0
-            self.d.qvel[:] = 0.0
-        self.d.qpos[1] = float(theta)
-        self.step_count = 0
-        mujoco.mj_forward(self.m, self.d)
-        return self.observation()
-
-    def step(self, action, perturb=None):
-        command = float(np.clip(np.asarray(action, dtype=np.float64).reshape(-1)[0], -1.0, 1.0))
-        self.d.ctrl[0] = command * self.force
-        for _ in range(SUBSTEPS):
-            if perturb is not None:
-                self.d.xfrc_applied[:] = 0.0
-                mujoco.mjv_applyPerturbPose(self.m, self.d, perturb, 0)
-                mujoco.mjv_applyPerturbForce(self.m, self.d, perturb)
-            mujoco.mj_step(self.m, self.d)
-        self.step_count += 1
-
-        angle = wrap(float(self.d.qpos[1]))
-        cart = float(self.d.qpos[0])
-        omega = float(self.d.qvel[1])
-        # height is 0 hanging and 1 upright. Still poles near the top score higher
-        # than a fast swing through upright.
-        upright = (np.cos(angle) + 1.0) * 0.5
-        near = np.exp(-0.5 * (angle / 0.25) ** 2)
-        calm = np.exp(-0.5 * (omega / 1.5) ** 2)
-        reward = upright + near * calm - 0.1 * cart * cart - 0.01 * command * command
-
-        fell = abs(angle) > 1.0
-        off_rail = abs(cart) > 1.25
-        timed_out = self.step_count >= MAX_EPISODE_STEPS
-        if fell or off_rail:
-            reward -= 1.0
-        return self.observation(), float(reward), bool(fell or off_rail), bool(timed_out and not fell and not off_rail), {
-            "upright": float(upright),
-        }
-
-
-def normalize(obs, mean, var):
-    out = (np.asarray(obs, dtype=np.float64) - mean) / np.sqrt(var + 1e-8)
-    return np.clip(out, -10.0, 10.0).astype(np.float32)
-
-
-def deterministic_action(net, obs, mean, var):
-    normed = normalize(obs, mean, var)
-    with torch.no_grad():
-        tensor = torch.as_tensor(normed).unsqueeze(0)
-        action = net.forward(tensor)[0].squeeze(0).clamp(-1.0, 1.0).numpy()
-    return action
-
-
-def rollout_policy(env, net, mean, var, theta: float, seconds: float):
-    """Mean-action episode from a fixed pole angle. Returns wrapped angles."""
-    obs = env.reset(theta=theta, explore=False)
-    steps = int(round(seconds / CONTROL_DT))
-    angles = []
-    carts = []
-    off_rail = False
-    was_training = net.training
-    net.eval()
-    try:
-        for _ in range(steps):
-            obs, _, terminated, truncated, _ = env.step(deterministic_action(net, obs, mean, var))
-            angles.append(wrap(float(env.d.qpos[1])))
-            carts.append(float(env.d.qpos[0]))
-            if terminated or truncated:
-                off_rail = bool(terminated)
-                break
-    finally:
-        net.train(was_training)
-    return np.asarray(angles), np.asarray(carts), off_rail
-
-
-def upright_fraction(angles: np.ndarray, last_seconds: float | None = None) -> float:
-    if angles.size == 0:
-        return 0.0
-    if last_seconds is not None:
-        count = int(round(last_seconds / CONTROL_DT))
-        angles = angles[-count:]
-    return float(np.mean(np.abs(angles) < np.deg2rad(15.0)))
-
-
-def describe_rollout(name: str, angles: np.ndarray, carts: np.ndarray, ended: bool, tail: float | None):
-    final_angle = np.rad2deg(angles[-1]) if angles.size else float("nan")
-    final_cart = carts[-1] if carts.size else float("nan")
-    held = upright_fraction(angles, tail)
-    span = "tail" if tail is not None else "full"
-    print(
-        f"{name}: {span} upright {held:.2f}  "
-        f"final {final_angle:+.1f} deg  cart {final_cart:+.3f} m  "
-        f"ended {ended}"
-    )
-    return held, final_angle, final_cart, ended
-
-
-def check_policy(net, mean, var) -> bool:
-    """Recover from a lean and finish upright, without leaving the rail."""
-    env = CartPoleEnv(seed=1)
-    ok = True
-    for degrees in (20.0, -20.0, 40.0):
-        angles, carts, ended = rollout_policy(env, net, mean, var, np.deg2rad(degrees), 8.0)
-        held, final_angle, final_cart, ended = describe_rollout(
-            f"balance {degrees:+.0f} deg", angles, carts, ended, None
-        )
-        if ended or held < 0.65 or abs(final_angle) > 12.0 or abs(final_cart) > 0.35:
-            ok = False
-    print(f"check: {'ok' if ok else 'failed'}")
-    return ok
-
-
-def save_checkpoint(path: Path, net, obs_mean, obs_var, obs_dim, act_dim):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "net": net.state_dict(),
-            "obs_mean": obs_mean,
-            "obs_var": obs_var,
-            "obs_dim": obs_dim,
-            "act_dim": act_dim,
-        },
-        path,
-    )
-
-
-def load_policy(checkpoint: Path):
-    checkpoint = Path(checkpoint).expanduser().resolve()
-    if not checkpoint.is_file():
-        raise SystemExit(f"no checkpoint at {checkpoint} — train first, then watch")
-    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-    net = ActorCritic(int(saved["obs_dim"]), int(saved["act_dim"]))
-    net.load_state_dict(saved["net"])
-    net.eval()
-    print(f"loaded {checkpoint}")
-    return net, np.asarray(saved["obs_mean"], dtype=np.float64), np.asarray(saved["obs_var"], dtype=np.float64)
-
-
-def _viewer_available():
-    return Path(sys.executable).name.startswith("mjpython")
-
-
-def preview_policy(net, obs_mean, obs_var, update: int):
-    """Show the current policy for one lean recovery, then return to training."""
-    if not _viewer_available():
-        return
-    import mujoco.viewer
-
-    env = CartPoleEnv(seed=10_000 + update)
-    obs = env.reset(theta=np.deg2rad(20.0), explore=False)
-    net.eval()
-    print(f"viewer  update {update}  (one episode, then training resumes)")
-    try:
-        with mujoco.viewer.launch_passive(env.m, env.d) as viewer:
-            viewer.cam.azimuth = 90
-            viewer.cam.elevation = -8
-            viewer.cam.distance = 3.6
-            viewer.cam.lookat[:] = [0.0, 0.0, 0.7]
-            while viewer.is_running():
-                started = time.time()
-                obs, _, terminated, truncated, _ = env.step(
-                    deterministic_action(net, obs, obs_mean, obs_var)
-                )
-                viewer.sync()
-                if terminated or truncated:
-                    break
-                remaining = CONTROL_DT - (time.time() - started)
-                if remaining > 0:
-                    time.sleep(remaining)
-    except Exception as exc:
-        print(exc)
-        print("Start training with: mjpython src/train.py")
-    finally:
-        net.train()
 
 
 def train(steps: int, save_path: Path, seed: int, resume: Path | None):
@@ -477,55 +213,6 @@ def train(steps: int, save_path: Path, seed: int, resume: Path | None):
             print(f"kept best eval {best['score']:.2f} over final {final_score:.2f}")
     save_checkpoint(save_path, net, obs_mean, obs_var, env.obs_dim, env.act_dim)
     print(f"saved {save_path}")
-
-
-def play(checkpoint: Path):
-    """Open the MuJoCo window and run the policy stored in checkpoint.
-
-    Double-click the pole, then Ctrl-right-drag to pull it. The policy keeps
-    running, including after the pole is tipped over.
-    """
-    import mujoco.viewer
-
-    net, mean, var = load_policy(checkpoint)
-    env = CartPoleEnv(seed=0)
-    demos = (np.deg2rad(20.0), np.deg2rad(-30.0), np.deg2rad(40.0))
-    demo = 0
-    obs = env.reset(theta=demos[demo], explore=False)
-    print("Drag the pole: double-click it, then Ctrl-right-drag.")
-    with mujoco.viewer.launch_passive(env.m, env.d) as viewer:
-        viewer.cam.azimuth = 90
-        viewer.cam.elevation = -8
-        viewer.cam.distance = 3.6
-        viewer.cam.lookat[:] = [0.0, 0.0, 0.7]
-        next_log = 0.0
-        while viewer.is_running():
-            started = time.time()
-            with viewer.lock():
-                dragging = int(viewer.perturb.active) != 0
-                obs, _, _, truncated, _ = env.step(
-                    deterministic_action(net, obs, mean, var),
-                    perturb=viewer.perturb,
-                )
-            viewer.sync()
-            angle = wrap(float(env.d.qpos[1]))
-            if env.d.time >= next_log:
-                print(
-                    f"t={env.d.time:5.2f}s  theta={np.rad2deg(angle):+7.2f} deg  "
-                    f"cart={env.d.qpos[0]:+6.3f} m  force={env.d.ctrl[0]:+6.2f} N"
-                )
-                next_log += 0.5
-            # A settled pole cycles to the next lean. A drag, or a pole you
-            # pulled over, is left where it is so the policy can answer it.
-            if truncated and not dragging and abs(angle) < np.deg2rad(25.0):
-                demo = (demo + 1) % len(demos)
-                with viewer.lock():
-                    obs = env.reset(theta=demos[demo], explore=False)
-                next_log = 0.0
-                viewer.sync()
-            remaining = CONTROL_DT - (time.time() - started)
-            if remaining > 0:
-                time.sleep(remaining)
 
 
 def main():
