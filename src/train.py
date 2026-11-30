@@ -4,7 +4,6 @@ import copy
 
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.optim as optim
 
 from action import to_numpy_action
@@ -13,146 +12,21 @@ from config import (
     BALANCE_ANGLE_SPREAD,
     BALANCE_TIMESTEPS,
     CHECKPOINT_PATH,
-    CLIP_EPSILON,
     CONTROL_TIMESTEP,
     DOWNWARD_ANGLE_NOISE,
     EVALUATION_INTERVAL,
     EVALUATION_UPRIGHT_ANGLE,
-    ENTROPY_COEFFICIENT,
     LEARNING_RATE,
-    MAX_GRAD_NORM,
-    MINIBATCH_SIZE,
     ROLLOUT_STEPS,
     SEED,
     TOTAL_TIMESTEPS,
-    UPDATE_EPOCHS,
-    VALUE_COEFFICIENT,
     WIDEN_TIMESTEPS,
 )
 from device import training_device as choose_training_device
 from env import CartPoleEnv, wrap
 from gae import calculate_gae
 from network import ActorCritic
-
-
-def ppo_update(
-    # Actor-critic network being trained. The actor chooses actions; the critic
-    # predicts state values.
-    network: ActorCritic,
-    # Optimizer that will change network weights after gradients are computed.
-    optimizer: optim.Optimizer,
-    # Batch of states collected during rollout. Example shape: (2048, 5).
-    observation_batch: torch.Tensor,
-    # Batch of unsquashed Gaussian actions sampled during rollout.
-    # Example shape: (2048, 1).
-    raw_action_batch: torch.Tensor,
-    # Log probabilities from the old policy, saved during rollout. PPO compares
-    # these with new log probabilities after the network changes.
-    old_log_probability_batch: torch.Tensor,
-    # Actor target from GAE. Positive means the sampled action was better than
-    # expected; negative means it was worse than expected.
-    advantage_batch: torch.Tensor,
-    # Critic target from GAE. This is what the critic value prediction should
-    # move toward.
-    return_batch: torch.Tensor,
-) -> None:
-    """Run PPO optimization over one collected rollout.
-
-    Objective: update the actor and critic using the rollout batch.
-
-    How it works: shuffle rollout samples, split them into minibatches, re-score
-    the old actions under the current policy, compute PPO's clipped actor loss,
-    compute critic value loss, add an entropy bonus, then apply gradients.
-    """
-    # Number of rollout samples available for training. With the default config,
-    # this is usually ROLLOUT_STEPS = 2048, except possibly the final partial
-    # rollout near the end of training.
-    total_sample_count = len(observation_batch)
-
-    # Reuse the same collected rollout for several passes. PPO can learn more
-    # from each environment sample this way.
-    for _ in range(UPDATE_EPOCHS):
-        # Create a random ordering of sample indices, such as [105, 7, 932, ...].
-        # Shuffling prevents the network from learning only the time order of
-        # the rollout and makes minibatches more mixed.
-        shuffled_sample_order = torch.randperm(total_sample_count, device=observation_batch.device)
-
-        # Walk through the shuffled indices in chunks of MINIBATCH_SIZE.
-        # Example with MINIBATCH_SIZE=64: indices 0:64, 64:128, ...
-        for minibatch_start in range(0, total_sample_count, MINIBATCH_SIZE):
-            # Pick the index numbers for this minibatch.
-            minibatch_indices = shuffled_sample_order[minibatch_start : minibatch_start + MINIBATCH_SIZE]
-
-            # Gather the states for this minibatch.
-            minibatch_observations = observation_batch[minibatch_indices]
-            # Gather the exact raw actions sampled during rollout.
-            minibatch_raw_actions = raw_action_batch[minibatch_indices]
-            # Gather the old log probabilities for those same actions.
-            minibatch_old_log_probabilities = old_log_probability_batch[minibatch_indices]
-            # Gather the GAE advantages for actor learning.
-            minibatch_advantages = advantage_batch[minibatch_indices]
-            # Gather the return targets for critic learning.
-            minibatch_returns = return_batch[minibatch_indices]
-
-            # Re-score the old raw actions using the current network. Passing
-            # minibatch_raw_actions tells get_action_and_value() not to sample a
-            # new action, but to calculate how likely the old action is now.
-            # We ignore the returned action and raw_action with underscores
-            # because PPO only needs new_log_probabilities, entropy, and values.
-            _, _, new_log_probabilities, entropy, new_values = network.get_action_and_value(
-                minibatch_observations,
-                minibatch_raw_actions,
-            )
-
-            # PPO ratio = new_probability / old_probability.
-            # Because we store log probabilities, division becomes subtraction:
-            # exp(log_new - log_old).
-            # ratio > 1 means the new policy makes this action more likely.
-            # ratio < 1 means the new policy makes this action less likely.
-            probability_ratio = torch.exp(new_log_probabilities - minibatch_old_log_probabilities)
-            # Normalize advantages inside this minibatch so they have mean 0 and
-            # standard deviation 1. This keeps policy-gradient sizes more stable.
-            # 1e-8 prevents division by zero if all advantages are identical.
-            minibatch_advantages = (minibatch_advantages - minibatch_advantages.mean()) / (
-                minibatch_advantages.std(unbiased=False) + 1e-8
-            )
-
-            # Unclipped objective: if advantage is positive, increase this
-            # action's probability; if negative, decrease it.
-            unclipped_policy_objective = probability_ratio * minibatch_advantages
-            # Clipped objective: limit the ratio to a small range around 1.
-            # This prevents the actor from changing too much in one update.
-            clipped_policy_objective = (
-                torch.clamp(probability_ratio, 1.0 - CLIP_EPSILON, 1.0 + CLIP_EPSILON)
-                * minibatch_advantages
-            )
-            # PPO uses the smaller objective to be conservative. PyTorch
-            # optimizers minimize losses, so the actor objective is negated.
-            actor_loss = -torch.minimum(unclipped_policy_objective, clipped_policy_objective).mean()
-
-            # Critic loss trains V(s). If new_values are far from minibatch_returns,
-            # the squared error is large. VALUE_COEFFICIENT controls how strongly
-            # this critic error affects total_loss.
-            critic_loss = VALUE_COEFFICIENT * (minibatch_returns - new_values).pow(2).mean()
-            # Entropy measures policy randomness. Higher entropy means the
-            # Gaussian policy is still exploring.
-            entropy_bonus = entropy.mean()
-
-            # Total PPO loss:
-            # - actor_loss improves action probabilities
-            # - critic_loss improves value predictions
-            # - entropy bonus is subtracted because more entropy is good for
-            #   exploration, while the optimizer minimizes total_loss
-            total_loss = actor_loss + critic_loss - ENTROPY_COEFFICIENT * entropy_bonus
-
-            # Clear gradients from the previous minibatch before backprop.
-            optimizer.zero_grad()
-            # Compute gradients of total_loss with respect to network weights.
-            total_loss.backward()
-            # Clip gradient norm to avoid huge unstable weight updates.
-            nn.utils.clip_grad_norm_(network.parameters(), MAX_GRAD_NORM)
-            # Apply the Adam optimizer step to update network weights.
-            optimizer.step()
+from ppo_update import ppo_update
 
 
 def train(
@@ -162,6 +36,10 @@ def train(
     initial_network: ActorCritic | None = None,
 ) -> ActorCritic:
     """Train the PPO actor-critic network.
+
+    မြန်မာ: PPO actor-critic network ကို train လုပ်တဲ့ main function ဖြစ်တယ်။
+    Environment ကနေ rollout data စု၊ GAE နဲ့ advantage/return တွက်၊ PPO update
+    လုပ်၊ evaluation score ကောင်းလာရင် checkpoint သိမ်းတယ်။
 
     Sample values during one normal run:
 
@@ -201,13 +79,20 @@ def train(
 
     PPO uses the rollout batch to update the network. Evaluation periodically
     checks the deterministic policy from the downward starting position.
+
+    မြန်မာ: rollout batch ဆိုတာ environment ထဲမှာ action အများကြီးစမ်းပြီး
+    သိမ်းထားတဲ့ data အစုပါ။ PPO က အဲဒီ batch ကိုသုံးပြီး network weight တွေကို
+    update လုပ်တယ်။
     """
     torch.manual_seed(seed)
     np.random.seed(seed)
+    # မြန်မာ: seed သတ်မှတ်ထားတာက random result တွေကို ထပ် run ရင်ပိုတူအောင်လုပ်တာ။
 
     selected_device = choose_training_device()
     environment = CartPoleEnv()
     evaluation_environment = CartPoleEnv()
+    # မြန်မာ: environment က training အတွက်သုံးတာ၊ evaluation_environment က
+    # check/evaluate လုပ်ဖို့ သီးသန့်သုံးတာ။
     network: ActorCritic = (
         initial_network.to(selected_device)
         if initial_network is not None
@@ -215,24 +100,53 @@ def train(
     )
     network.train()  # switch to training mode
     optimizer: optim.Optimizer = optim.Adam(network.parameters(), lr=LEARNING_RATE)
+    # မြန်မာ: optimizer က loss ကနေ gradient တွက်ပြီး network weight တွေပြောင်းပေးတာ။
 
     completed_control_steps = 0
     # TRACKING: total reward inside the current episode. This is only for
     # terminal logging, not for PPO math.
+    # မြန်မာ: ဒီ variable က terminal မှာ reward ပြဖို့ပဲသုံးတယ်။ PPO formula ထဲမဝင်ဘူး။
     current_episode_reward = 0.0
     # TRACKING: recent episode rewards for terminal average logging.
+    # မြန်မာ: ပြီးသွားတဲ့ episode reward တွေကို သိမ်းပြီး average reward ပြဖို့သုံးတယ်။
     finished_episode_rewards: list[float] = []
     best_evaluation_score = float("-inf")
     best_network_weights = copy.deepcopy(network.state_dict())
     completed_ppo_updates = 0
+    # မြန်မာ: best_* တွေက အကောင်းဆုံး policy ကိုနောက်ဆုံးပြန် restore လုပ်ဖို့သိမ်းတာ။
 
     def sample_start_angle(completed_steps: int) -> float:
+        # Choose the next episode's starting pole angle based on how far
+        # training has progressed. completed_steps is needed because the task
+        # difficulty changes over time: easy first, then medium, then hard.
+        # မြန်မာ: training ဘယ်လောက်ပြီးပြီလဲဆိုတဲ့ completed_steps ကိုကြည့်ပြီး
+        # episode စမယ့် pole angle ကိုရွေးတယ်။ အစမှာလွယ်၊ နောက်ပိုင်းခက်အောင်
+        # curriculum learning လုပ်တာ။
         if completed_steps < BALANCE_TIMESTEPS:
+            # Stage 1: start close to upright. This is the easiest task, so the
+            # model can first learn simple balancing instead of full swing-up.
+            # မြန်မာ: Stage 1 မှာ pole ကို မတ်တတ်နားကစတယ်။ အရင်ဆုံး balance
+            # ထိန်းတာကို သင်စေချင်လို့။
             return float(np.random.uniform(-BALANCE_ANGLE_SPREAD, BALANCE_ANGLE_SPREAD))
         if completed_steps < BALANCE_TIMESTEPS + WIDEN_TIMESTEPS:
+            # Stage 2: slowly widen the possible start angle. At the start of
+            # this stage, widening_progress is near 0; at the end, it is near 1.
+            # မြန်မာ: Stage 2 မှာ စမယ့် angle range ကိုတဖြည်းဖြည်းကျယ်စေတယ်။
+            # widening_progress က 0 နားကနေ 1 နားအထိတက်သွားတယ်။
             widening_progress = (completed_steps - BALANCE_TIMESTEPS) / WIDEN_TIMESTEPS
+            # Move from a small angle range toward pi radians. pi means the pole
+            # can start almost anywhere, including near hanging downward.
+            # မြန်မာ: angle_spread က သေးတဲ့ range ကနေ pi radians နားအထိကျယ်လာတယ်။
             angle_spread = BALANCE_ANGLE_SPREAD + widening_progress * (np.pi - BALANCE_ANGLE_SPREAD)
+            # Pick a random angle inside the current allowed range, for example
+            # between -0.5 and +0.5 early, then wider later.
+            # မြန်မာ: လက်ရှိခွင့်ပြုထားတဲ့ angle range ထဲက random angle တစ်ခုရွေးတယ်။
             return float(np.random.uniform(-angle_spread, angle_spread))
+        # Stage 3: start near downward, the hardest real swing-up problem.
+        # Downward is pi radians because upright is 0, and a little noise keeps
+        # the policy from memorizing one exact starting angle.
+        # မြန်မာ: Stage 3 မှာ pole ကို အောက်ကနေစတယ်။ ဒါက full swing-up task
+        # ဖြစ်ပြီး အခက်ဆုံးအဆင့်ပါ။
         return float(np.pi + np.random.uniform(-DOWNWARD_ANGLE_NOISE, DOWNWARD_ANGLE_NOISE))
 
     def evaluate_from_downward(evaluation_episode_count: int = 3) -> float:
@@ -241,37 +155,50 @@ def train(
         # score telling us how often the pole stayed near upright.
         # Sample score: 0.0 means never upright, 1.0 means upright for the whole
         # final evaluation window.
+        # မြန်မာ: ဒီ function က train မလုပ်ဘူး။ လက်ရှိ policy ကို အောက်ကနေစပြီး
+        # ဘယ်လောက်ကောင်းကောင်းမတ်တတ်ထိန်းနိုင်လဲ score တစ်ခုတွက်ပေးတာ။
         # Remember whether the network was in train mode so we can restore it.
         was_in_training_mode = network.training
         # Switch to eval mode for checking, not training. This tells PyTorch to
         # use evaluation behavior for layers that behave differently during
         # train vs test, such as Dropout or BatchNorm. This network mostly uses
         # Linear/Tanh layers, but eval mode is still the correct habit.
+        # မြန်မာ: evaluation လုပ်တဲ့အခါ network ကို eval mode ပြောင်းတယ်။
+        # weight update မလုပ်ဘဲ စမ်းကြည့်တာပဲ။
         network.eval()
         # One score per evaluation episode. Each score is in [0.0, 1.0].
         evaluation_scores: list[float] = []
         try:
             # Run several independent downward-start episodes and average them.
+            # မြန်မာ: episode အများကြီးစမ်းပြီး average score ယူတာက result ကို
+            # episode တစ်ခုတည်းထက် ပိုတည်ငြိမ်စေတယ်။
             for _ in range(evaluation_episode_count):
                 # pi radians is hanging downward because upright is 0.
+                # မြန်မာ: upright က 0 radians ဖြစ်လို့ pi radians က အောက်ကိုတွဲကျနေတဲ့ angle။
                 evaluation_environment.reset(pole_angle=np.pi)
                 observation = evaluation_environment.get_observation()
                 # Store 1.0 for each step where the pole is near upright, else 0.0.
+                # မြန်မာ: pole မတ်တတ်နားရှိတဲ့ step ကို 1.0 သိမ်းပြီး မရှိရင် 0.0 သိမ်းတယ်။
                 upright_history: list[float] = []
                 for _ in range(evaluation_environment.max_episode_steps):
                     # Convert the current ObservationValue into a batch-1 tensor.
+                    # မြန်မာ: ObservationValue ကို network ထဲထည့်လို့ရတဲ့ tensor အဖြစ်ပြောင်းတယ်။
                     observation_as_tensor = observation.to_tensor(selected_device)
                     with torch.no_grad():
                         # Deterministic action uses the actor mean, not random
                         # Gaussian sampling. Evaluation should measure the
                         # learned behavior, not exploration noise.
+                        # မြန်မာ: evaluation မှာ random action မသုံးဘဲ mean action ကိုသုံးတယ်။
+                        # ဒါကြောင့် policy တကယ်သင်ထားတာကိုတိုင်းတာနိုင်တယ်။
                         action, _ = network.act_deterministic(observation_as_tensor)
                     # Run the chosen action in the separate evaluation environment.
+                    # မြန်မာ: ရွေးထားတဲ့ action ကို evaluation environment ထဲမှာ run တယ်။
                     observation, _, terminated, truncated, _ = evaluation_environment.step(
                         to_numpy_action(action)
                     )
                     # Ask the environment for the raw pole angle, then wrap it
                     # to [-pi, pi] before checking if it is near upright.
+                    # မြန်မာ: pole angle ကို [-pi, pi] ထဲပြန်ထည့်ပြီး upright နားရှိ/မရှိစစ်တယ်။
                     pole_angle = wrap(evaluation_environment.get_raw_pole_angle())
                     # Save whether this step counts as upright for evaluation.
                     upright_history.append(float(abs(pole_angle) < EVALUATION_UPRIGHT_ANGLE))
@@ -279,24 +206,42 @@ def train(
                         break
                 # Score only the final 200 steps. This rewards policies that
                 # not only swing up, but also keep holding near upright.
+                # မြန်မာ: နောက်ဆုံး 200 steps ကိုပဲ score ယူတာက swing up လုပ်နိုင်ရုံမက
+                # မတ်တတ်ဆက်ထိန်းနိုင်လားကိုတိုင်းတာဖို့ပါ။
                 final_window = upright_history[-200:]
                 evaluation_scores.append(float(np.mean(final_window)) if final_window else 0.0)
         finally:
             # Always restore the previous train/eval mode, even if evaluation
             # exits early or raises an error.
+            # မြန်မာ: evaluation ပြီးရင် မူလ train/eval mode ကိုပြန်ထားတယ်။
             network.train(was_in_training_mode)
         # Return the average upright-holding score across evaluation episodes.
+        # မြန်မာ: evaluation episode အားလုံးရဲ့ average score ကိုပြန်ပေးတယ်။
         return float(np.mean(evaluation_scores))
 
     environment.reset(pole_angle=sample_start_angle(completed_control_steps))
     observation = environment.get_observation()
+    # မြန်မာ: training environment ကို curriculum start angle နဲ့စပြီး ပထမ
+    # observation ကိုယူထားတယ်။
     print(
         f"cart-pole PPO force±{environment.force_limit:.0f}N "
         f"control={CONTROL_TIMESTEP:.3f}s "
         f"steps={total_timesteps} device={selected_device}"
     )
 
+    # A rollout is one collection phase before learning.
+    #
+    # In this PPO code, the current policy runs in the environment for
+    # ROLLOUT_STEPS control steps. During those steps we save observations,
+    # actions, log probabilities, rewards, done flags, and critic values. After
+    # the rollout is collected, PPO uses that whole batch to update the network.
+    #
+    # မြန်မာ: rollout ဆိုတာ learning/update မလုပ်ခင် environment ထဲမှာ current
+    # policy နဲ့ step အများကြီး run ပြီး data စုတဲ့အဆင့်ပါ။ Data စုပြီးမှ PPO
+    # က အဲဒီ batch တစ်ခုလုံးကိုသုံးပြီး network ကို update လုပ်တယ်။
     while completed_control_steps < total_timesteps:
+        # မြန်မာ: PPO update တစ်ခါလုပ်ဖို့ rollout data တွေကို ဒီ list တွေထဲမှာ
+        # စုထားမယ်။ rollout ပြီးမှ tensor batch အဖြစ်ပြောင်းမယ်။
         observation_buffer: list[np.ndarray] = []
         raw_action_buffer: list[np.ndarray] = []
         log_probability_buffer: list[float] = []
@@ -305,6 +250,10 @@ def train(
         value_buffer: list[float] = []
         next_value_buffer: list[float] = []
 
+        # This inner loop is the rollout. Example: if ROLLOUT_STEPS = 2048, the
+        # policy acts 2048 times, then PPO learns from those 2048 saved samples.
+        # မြန်မာ: ဒီ loop က rollout ဖြစ်တယ်။ ဥပမာ ROLLOUT_STEPS = 2048 ဆိုရင်
+        # action 2048 ကြိမ်လုပ်ပြီးမှ PPO update တစ်ခါလုပ်မယ်။
         for _ in range(ROLLOUT_STEPS): # 2048 loop
             # Convert the current NumPy observation from the environment into a
             # batch-1 Torch tensor on the selected training device. The network
@@ -312,11 +261,15 @@ def train(
             # This is the current state s_t. The actor uses it to choose the
             # action, and the critic uses it to estimate V(s_t).
             # Sample: observation shape (5,) -> observation_as_tensor shape (1, 5).
+            # မြန်မာ: လက်ရှိ state/observation ကို network ထဲထည့်ဖို့ tensor
+            # အဖြစ်ပြောင်းတယ်။ batch dimension ကြောင့် shape က (1, 5) ဖြစ်တယ်။
             observation_as_tensor = observation.to_tensor(selected_device)
 
             # We are collecting experience here, not updating weights yet.
             # no_grad() avoids building a large computation graph for every
             # environment step, which saves memory and keeps rollout collection fast.
+            # မြန်မာ: ဒီအပိုင်းမှာ experience စုတာပဲလုပ်တယ်။ weight update
+            # မလုပ်သေးတဲ့အတွက် gradient မလိုဘူး။
             with torch.no_grad():
                 # Ask the actor-critic for one sampled action and the extra values
                 # PPO needs later:
@@ -337,6 +290,9 @@ def train(
                 # raw_action=[[0.37]],
                 # log_probability=[-0.82], 
                 # value_estimate=[12.4]
+                # မြန်မာ: network က action တစ်ခု sample လုပ်ပေးပြီး PPO update
+                # အတွက်လိုတဲ့ raw_action, log_probability, value_estimate တွေကို
+                # တစ်ခါတည်းပြန်ပေးတယ်။
                 action, raw_action, log_probability, _, value_estimate = network.get_action_and_value(
                     observation_as_tensor
                 )
@@ -356,6 +312,8 @@ def train(
             # terminated=False, 
             # truncated=False
             # The final "_" ignores info, for example {"upright": 1.0}.
+            # မြန်မာ: action ကို environment.step() ထဲပို့ပြီး next_observation,
+            # reward, episode ပြီး/မပြီး flag တွေကိုပြန်ယူတယ်။
             next_observation, reward, terminated, truncated, _ = environment.step(
                 to_numpy_action(action)
             )
@@ -364,6 +322,8 @@ def train(
             #   outside the rail or the caught pole fell too far.
             # - truncated: the episode hit the maximum length.
             # Either one means this episode is over and should be reset.
+            # မြန်မာ: terminated ဖြစ်ရင် task ပျက်လို့ပြီးတာ။ truncated ဖြစ်ရင်
+            # time limit ပြည့်လို့ပြီးတာ။ နှစ်ခုထဲကတစ်ခုဖြစ်ရင် episode အသစ်စမယ်။
             episode_finished = terminated or truncated
 
             if terminated:
@@ -372,6 +332,8 @@ def train(
                 # bootstrap_value means "the critic's estimate of future reward
                 # from the next state." After true termination, there is no useful
                 # next state, so that future value is exactly 0.
+                # မြန်မာ: တကယ် terminate ဖြစ်သွားရင် နောက် state ကနေ future reward
+                # မရှိတော့လို့ bootstrap_value ကို 0 ထားတယ်။
                 bootstrap_value = 0.0
             else:
                 # If the episode only timed out, or if it is still continuing,
@@ -385,6 +347,8 @@ def train(
                 # V(s_{t+1}) so GAE can estimate future reward.
                 # Sample: next_observation shape (5,) ->
                 # next_observation_as_tensor shape (1, 5).
+                # မြန်မာ: episode မပြီးသေးရင် next state က future value ရှိနိုင်တယ်။
+                # critic ကိုသုံးပြီး V(next_state) ကိုခန့်မှန်းတယ်။
                 next_observation_as_tensor = next_observation.to_tensor(selected_device)
                 # We only need a prediction, not a training update, so do not
                 # record gradients for this forward pass.
@@ -396,45 +360,64 @@ def train(
                 # next_value_estimate is a one-element tensor. item() extracts
                 # that single scalar, then float() stores a plain Python number
                 # in the rollout buffer.
+                # မြန်မာ: tensor ထဲက scalar တန်ဖိုးကို Python float အဖြစ်ထုတ်ပြီး
+                # buffer ထဲသိမ်းတယ်။
                 bootstrap_value = float(next_value_estimate.item())
 
             # Save the state before the action. PPO trains on (state, action,
             # reward, next_value) tuples collected by the old policy.
+            # မြန်မာ: action မလုပ်ခင် state ကိုသိမ်းတယ်။ PPO က နောက်ပိုင်းဒီ data
+            # တွေနဲ့ train လုပ်မယ်။
             observation_buffer.append(np.asarray(observation, dtype=np.float32))
             # Save the raw Gaussian action, not the tanh-squashed action. The
             # policy distribution lives in raw-action space, and the tanh
             # correction in network.py handles the squashed force probability.
+            # မြန်မာ: PPO probability တွက်ဖို့ tanh မလုပ်ခင် raw_action ကိုသိမ်းတယ်။
             raw_action_buffer.append(raw_action.cpu().numpy()[0])
             # Save the old log probability before the policy changes. During the
             # update, PPO computes exp(new_log_prob - old_log_prob).
+            # မြန်မာ: policy မပြောင်းခင် action probability score ကိုသိမ်းထားတာ။
             log_probability_buffer.append(float(log_probability.item()))
             # Save the immediate reward from this one environment step.
+            # မြန်မာ: ဒီ step တစ်ခုရဲ့ reward ကိုသိမ်းတယ်။
             reward_buffer.append(reward)
             # Save 1.0 for true termination and 0.0 otherwise. GAE uses this to
             # cut future credit across real failures, but not across timeouts.
+            # မြန်မာ: termination ဖြစ်ရင် 1.0 သိမ်းပြီး မဖြစ်ရင် 0.0 သိမ်းတယ်။
+            # GAE က future credit ဖြတ်ဖို့ ဒီ flag ကိုသုံးတယ်။
             termination_buffer.append(float(terminated))
             # Save the critic's estimate for the current state, V(s).
+            # မြန်မာ: critic က လက်ရှိ state အတွက်ခန့်မှန်းထားတဲ့ V(s) ကိုသိမ်းတယ်။
             value_buffer.append(float(value_estimate.item()))
             # Save the critic's estimate for the next state, V(s'), or 0 after a
             # true termination. This is used in the temporal-difference target.
+            # မြန်မာ: next state future value ခန့်မှန်းချက်ကိုသိမ်းတယ်။
             next_value_buffer.append(bootstrap_value)
 
             # Move the rollout forward. The next state becomes the current state
             # for the next loop iteration.
+            # မြန်မာ: next_observation ကို နောက် loop ရဲ့ current observation
+            # အဖြစ်ပြောင်းထားတယ်။
             observation = next_observation
             # Track the current episode return for logging and the progress plot.
             # TRACKING: accumulate reward only for reporting, not for PPO update.
+            # မြန်မာ: episode reward ကို terminal မှာပြဖို့ပဲစုထားတာ။ PPO math မဟုတ်ဘူး။
             current_episode_reward += reward
             # Count one control step. One control step may contain multiple
             # MuJoCo physics substeps inside environment.step().
+            # မြန်မာ: control step တစ်ခုတိုးတယ်။ env.step() အတွင်းမှာ MuJoCo
+            # substep အများကြီးရှိနိုင်တယ်။
             completed_control_steps += 1
 
             if episode_finished:
                 # Record where the episode ended and how much reward it earned.
                 # TRACKING: used for terminal average reward logging.
+                # မြန်မာ: episode ပြီးသွားတဲ့ reward ကို logging အတွက်သိမ်းတယ်။
                 finished_episode_rewards.append(current_episode_reward)
                 # Print a short smoothed reward using the last 20 finished
                 # episodes. This is easier to read than one noisy episode reward.
+                # မြန်မာ: နောက်ဆုံး episode 20 ခုရဲ့ average reward ကိုပြတာက
+                # reward တစ်ခုချင်းထက် ပိုဖတ်ရလွယ်တယ်။
                 average_recent_reward = float(np.mean(finished_episode_rewards[-20:]))
                 print(
                     f"step={completed_control_steps} "
@@ -443,38 +426,52 @@ def train(
                 )
                 # Start counting reward for the next episode.
                 # TRACKING: reset the reporting-only episode reward counter.
+                # မြန်မာ: episode အသစ်အတွက် reward counter ကို 0 ပြန်ထားတယ်။
                 current_episode_reward = 0.0
                 # Reset with the curriculum start angle for the current training
                 # stage: early training starts near upright, then widens, then
                 # eventually starts hanging downward.
+                # မြန်မာ: training stage အလိုက် start angle အသစ်နဲ့ environment ကို reset လုပ်တယ်။
                 environment.reset(pole_angle=sample_start_angle(completed_control_steps))
                 # reset() changes the MuJoCo state; get_observation() reads the
                 # new starting observation for the next episode.
-                observation = environment.get_observation().get_value()
+                # မြန်မာ: reset ပြီးတဲ့ starting observation ကို ObservationValue
+                # အဖြစ်ယူထားတယ်။ နောက် loop မှာ .to_tensor(...) သုံးနိုင်ဖို့ပါ။
+                observation = environment.get_observation()
 
             if completed_control_steps >= total_timesteps:
                 # Stop collecting this rollout early if the requested training
                 # length has been reached. The partial rollout is still used for
                 # one final PPO update below.
+                # မြန်မာ: target step ပြည့်သွားရင် rollout စုတာရပ်တယ်။ partial
+                # rollout ကိုလည်း နောက်ဆုံး PPO update အတွက်သုံးမယ်။
                 break
 
         # The rollout loop above collected Python lists. PPO trains faster when
         # all rollout data is packed into Torch tensors, so this block converts
         # each list into a batch tensor on the selected CPU/GPU/MPS device.
+        # မြန်မာ: အပေါ်က rollout loop မှာ Python list တွေနဲ့ data စုထားတယ်။
+        # PPO update လုပ်ဖို့ အဲဒီ list တွေကို Torch tensor batch တွေအဖြစ်ပြောင်းတယ်။
         observation_batch = torch.as_tensor(
             # np.array makes a 2D table: one row per time step, one column per
             # observation feature. Example shape: (2048, 5).
+            # မြန်မာ: observation_buffer ကို row/column table အဖြစ်ပြောင်းတယ်။
+            # ဥပမာ shape က (2048, 5) ဖြစ်နိုင်တယ်။
             np.array(observation_buffer),
             # Neural networks usually train with float32; it is faster and uses
             # less memory than float64.
+            # မြန်မာ: neural network training အတွက် float32 က memory ပိုနည်းပြီးမြန်တယ်။
             dtype=torch.float32,
             # Put the tensor on the same device as the network so PyTorch does
             # not fail with a CPU-vs-GPU device mismatch during the update.
+            # မြန်မာ: tensor ကို network ရှိတဲ့ device ပေါ်တင်ထားမှ CPU/GPU mismatch မဖြစ်ဘူး။
             device=selected_device,
         )
         raw_action_batch = torch.as_tensor(
             # Raw actions are the unsquashed Gaussian samples saved during
             # rollout. PPO re-scores these exact actions under the new policy.
+            # မြန်မာ: raw_action_batch က rollout တုန်းက sample လုပ်ခဲ့တဲ့ exact
+            # raw actions တွေ။ PPO က policy အသစ်နဲ့ ပြန် score လုပ်မယ်။
             np.array(raw_action_buffer),
             dtype=torch.float32,
             device=selected_device,
@@ -483,12 +480,15 @@ def train(
             # These are the old log probabilities from the policy that collected
             # the rollout. PPO compares them with new log probabilities to get
             # the policy ratio.
+            # မြန်မာ: old_log_probability_batch က rollout စုတုန်းက policy ရဲ့
+            # action likelihood score တွေ။ policy ratio တွက်ဖို့သုံးတယ်။
             log_probability_buffer,
             dtype=torch.float32,
             device=selected_device,
         )
         reward_batch = torch.as_tensor(
             # One immediate reward for each environment step in the rollout.
+            # မြန်မာ: reward_batch က rollout step တစ်ခုစီရဲ့ immediate reward။
             reward_buffer,
             dtype=torch.float32,
             device=selected_device,
@@ -496,6 +496,8 @@ def train(
         termination_batch = torch.as_tensor(
             # 1.0 means the episode truly ended. 0.0 means it continued or only
             # timed out. GAE uses this to stop future credit after real endings.
+            # မြန်မာ: 1.0 ဆိုရင် true termination, 0.0 ဆိုရင် မပြီးသေးတာ
+            # သို့မဟုတ် timeout ပဲဖြစ်တာ။ GAE က future reward ဖြတ်ဖို့သုံးတယ်။
             termination_buffer,
             dtype=torch.float32,
             device=selected_device,
@@ -503,6 +505,7 @@ def train(
         value_batch = torch.as_tensor(
             # Critic predictions V(s) for each current state in the rollout.
             # These are what the critic expected before seeing the next reward.
+            # မြန်မာ: value_batch က current state တစ်ခုစီအတွက် critic ခန့်မှန်းတဲ့ V(s)။
             value_buffer,
             dtype=torch.float32,
             device=selected_device,
@@ -510,6 +513,8 @@ def train(
         next_value_batch = torch.as_tensor(
             # Critic predictions V(next_state), or 0 after true termination.
             # These let GAE estimate future reward beyond the immediate reward.
+            # မြန်မာ: next_value_batch က next state ရဲ့ future value ခန့်မှန်းချက်။
+            # true termination ဖြစ်ရင် 0 ဖြစ်တယ်။
             next_value_buffer,
             dtype=torch.float32,
             device=selected_device,
@@ -522,6 +527,8 @@ def train(
         # Tiny sample from the example in gae.py:
         # reward=[1.0, 1.0], value=[0.5, 0.5] can return
         # advantage_batch=[1.46525, 0.5] and return_batch=[1.96525, 1.0].
+        # မြန်မာ: GAE က reward နဲ့ critic value တွေကိုသုံးပြီး actor အတွက်
+        # advantage_batch နဲ့ critic အတွက် return_batch ကိုတွက်ပေးတယ်။
         advantage_batch, return_batch = calculate_gae(
             reward_batch,
             termination_batch,
@@ -532,6 +539,8 @@ def train(
         # Run the PPO learning step on this rollout. This updates the actor and
         # critic weights using minibatches, clipped policy ratios, critic loss,
         # entropy bonus, and gradient clipping inside ppo_update().
+        # မြန်မာ: ဒီ rollout batch ကိုသုံးပြီး PPO update လုပ်တယ်။ actor နဲ့
+        # critic network weights တွေ ဒီ function ထဲမှာပြောင်းသွားမယ်။
         ppo_update(
             # The actor-critic network whose weights will be changed.
             network,
@@ -551,17 +560,23 @@ def train(
         )
         # Count one completed PPO update. One update happens after each rollout,
         # not after each single environment step.
+        # မြန်မာ: rollout တစ်ခုပြီးတိုင်း PPO update တစ်ခါရေတွက်တယ်။ step တစ်ခုချင်းမဟုတ်ဘူး။
         completed_ppo_updates += 1
 
         # Print progress so the terminal shows that learning is still moving.
+        # မြန်မာ: training မရပ်သေးဘူးဆိုတာ terminal မှာမြင်ရဖို့ progress print လုပ်တယ်။
         print(f"ppo_update_completed total_steps={completed_control_steps}")
 
         # Evaluation is slower than normal training, so do it only every
         # EVALUATION_INTERVAL updates, and always once at the very end.
+        # မြန်မာ: evaluation က training ထက်နှေးလို့ update တိုင်းမလုပ်ဘူး။
+        # interval ပြည့်တဲ့အခါနဲ့ နောက်ဆုံးမှာပဲလုပ်တယ်။
         if completed_ppo_updates % EVALUATION_INTERVAL == 0 or completed_control_steps >= total_timesteps:
             # Test the deterministic policy from the hard starting condition:
             # pole hanging downward. The score is the fraction of the final
             # window where the pole stayed near upright.
+            # မြန်မာ: policy ကို အခက်ဆုံး start ဖြစ်တဲ့ pole အောက်ကနေစပြီးစမ်းတယ်။
+            # score က နောက်ဆုံး window ထဲမှာ မတ်တတ်နားဘယ်လောက်ကြာကြာရှိလဲဆိုတာ။
             evaluation_score = evaluate_from_downward()
             print(
                 f"evaluation_from_downward total_steps={completed_control_steps} "
@@ -569,6 +584,8 @@ def train(
             )
             # If this evaluation is the best so far, save the checkpoint and
             # remember these weights so they can be restored at the end.
+            # မြန်မာ: score က အရင်အကောင်းဆုံးထက်ကောင်းရင် checkpoint သိမ်းပြီး
+            # best weights အဖြစ်မှတ်ထားတယ်။
             if evaluation_score > best_evaluation_score:
                 best_evaluation_score = evaluation_score
                 best_network_weights = copy.deepcopy(network.state_dict())
@@ -579,9 +596,74 @@ def train(
                 )
 
     network.load_state_dict(best_network_weights)
+    # မြန်မာ: training ပြီးရင် နောက်ဆုံး weights မဟုတ်ဘဲ evaluation အကောင်းဆုံး
+    # weights ကိုပြန်တင်တယ်။
     save_checkpoint(checkpoint_path, network)
+    # မြန်မာ: အကောင်းဆုံး policy ကို checkpoint file ထဲသိမ်းတယ်။
     print(f"best_policy_restored evaluation_score={best_evaluation_score:.3f}")
     print(f"checkpoint_saved total_steps={completed_control_steps} path={checkpoint_path}")
     environment.close()
     evaluation_environment.close()
+    # မြန်မာ: environment နှစ်ခုကို close လုပ်ပြီး trained network ကိုပြန်ပေးတယ်။
     return network
+
+
+
+
+
+
+
+### Explanation
+#
+# Rollout + PPO update flow:
+#
+# 1. Get the current observation.
+#    This observation is the current state from the environment.
+#
+# 2. Pass the observation into the neural network.
+#    The network returns:
+#    - action: tanh-squashed action, used by MuJoCo.
+#    - raw_action: original Gaussian sample, saved for PPO update.
+#    - log_probability: how likely raw_action was under the old policy.
+#    - _: entropy, ignored during rollout collection.
+#    - value_estimate: critic prediction V(current_state).
+#
+# 3. Apply the action in MuJoCo with environment.step(...).
+#    step() simulates physics, calculates reward, and returns next_observation.
+#
+# 4. If the episode did not truly terminate, estimate V(next_state).
+#    This uses next_observation and the critic only. It does not choose the next
+#    rollout action here. The result is bootstrap_value for GAE.
+#
+# 5. Store rollout data into buffers:
+#    observation, raw_action, old log probability, reward, termination flag,
+#    current value estimate, and next/bootstrap value.
+#
+# 6. Move the loop forward:
+#    observation = next_observation
+#    So the next state becomes the current state for the next rollout step.
+#
+# 7. Repeat steps 1-6 until ROLLOUT_STEPS samples are collected.
+#
+# 8. Convert the Python buffers into Torch tensor batches.
+#
+# 9. Calculate GAE.
+#    GAE returns:
+#    - advantage_batch: actor learning signal.
+#    - return_batch: critic target.
+#
+# 10. Run PPO update.
+#     PPO uses the rollout batch to update the actor and critic network weights.
+#
+# 11. Repeat:
+#     collect rollout -> calculate GAE -> PPO update
+#     until total_timesteps is reached.
+#
+# မြန်မာ:
+# Rollout ဆိုတာ current policy နဲ့ environment ထဲမှာ step အများကြီး run ပြီး
+# training data စုတာပါ။ Data စုပြီးမှ GAE နဲ့ advantage/return တွက်ပြီး PPO က
+# network weight တွေကို update လုပ်တယ်။ အဓိက flow က:
+#
+# observation ယူ -> network နဲ့ action/value တွက် -> MuJoCo step လုပ် ->
+# buffer ထဲသိမ်း -> next_observation ကို observation အဖြစ်ပြောင်း ->
+# rollout ပြည့်ရင် tensor batch ပြောင်း -> GAE တွက် -> PPO update လုပ်။
