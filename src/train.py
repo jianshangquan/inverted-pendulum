@@ -19,8 +19,6 @@ from config import (
     EVALUATION_INTERVAL,
     EVALUATION_UPRIGHT_ANGLE,
     ENTROPY_COEFFICIENT,
-    GAE_LAMBDA,
-    GAMMA,
     LEARNING_RATE,
     MAX_GRAD_NORM,
     MINIBATCH_SIZE,
@@ -34,36 +32,9 @@ from config import (
 )
 from device import training_device as choose_training_device
 from env import CartPoleEnv, wrap
+from gae import calculate_gae
 from network import ActorCritic
 from training_plot import save_training_plot
-
-
-def calculate_gae(
-    reward_batch: torch.Tensor,
-    termination_batch: torch.Tensor,
-    value_batch: torch.Tensor,
-    next_value_batch: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    advantage_batch = torch.zeros_like(reward_batch)
-    credit_from_later_steps = 0.0
-
-    for time_index in reversed(range(len(reward_batch))):
-        # A fall cuts future credit. next_value_batch is already 0 after a fall,
-        # or the critic value of the next state after a timeout or continue.
-        next_state_still_counts = 1.0 - termination_batch[time_index]
-        better_than_expected = (
-            reward_batch[time_index]
-            + GAMMA * next_value_batch[time_index] * next_state_still_counts
-            - value_batch[time_index]
-        )
-        credit_from_later_steps = (
-            better_than_expected
-            + GAMMA * GAE_LAMBDA * next_state_still_counts * credit_from_later_steps
-        )
-        advantage_batch[time_index] = credit_from_later_steps
-
-    return_batch = advantage_batch + value_batch
-    return advantage_batch, return_batch
 
 
 def ppo_update(
@@ -138,14 +109,22 @@ def train(
     optimizer: optim.Optimizer = optim.Adam(network.parameters(), lr=LEARNING_RATE)
 
     completed_control_steps = 0
+    # TRACKING: total reward inside the current episode. This is only for
+    # terminal logging and the training-progress graph, not for PPO math.
     current_episode_reward = 0.0
+    # TRACKING: x-axis positions for finished episode rewards in the graph.
     finished_episode_steps: list[int] = []
+    # TRACKING: y-axis values for episode rewards in the graph.
     finished_episode_rewards: list[float] = []
+    # TRACKING: x-axis positions for downward evaluation scores in the graph.
     evaluation_steps: list[int] = []
+    # TRACKING: y-axis values for downward evaluation scores in the graph.
     evaluation_scores: list[float] = []
     best_evaluation_score = float("-inf")
     best_network_weights = copy.deepcopy(network.state_dict())
     completed_ppo_updates = 0
+    # TRACKING: remembers whether progress plotting already failed, so training
+    # does not keep retrying and printing the same plotting error.
     training_plot_disabled = False
 
     def sample_start_angle(completed_steps: int) -> float:
@@ -327,6 +306,7 @@ def train(
             # for the next loop iteration.
             observation = next_observation
             # Track the current episode return for logging and the progress plot.
+            # TRACKING: accumulate reward only for reporting, not for PPO update.
             current_episode_reward += reward
             # Count one control step. One control step may contain multiple
             # MuJoCo physics substeps inside environment.step().
@@ -335,7 +315,9 @@ def train(
             if episode_finished:
                 # Record where the episode ended and how much reward it earned.
                 # These lists feed the training-progress graph.
+                # TRACKING: graph x-value for this finished episode.
                 finished_episode_steps.append(completed_control_steps)
+                # TRACKING: graph y-value for this finished episode.
                 finished_episode_rewards.append(current_episode_reward)
                 # Print a short smoothed reward using the last 20 finished
                 # episodes. This is easier to read than one noisy episode reward.
@@ -346,6 +328,7 @@ def train(
                     f"average_reward={average_recent_reward:.2f}"
                 )
                 # Start counting reward for the next episode.
+                # TRACKING: reset the reporting-only episode reward counter.
                 current_episode_reward = 0.0
                 # Reset with the curriculum start angle for the current training
                 # stage: early training starts near upright, then widens, then
@@ -468,7 +451,9 @@ def train(
                 f"score={evaluation_score:.3f}"
             )
             # Save the x-axis and y-axis values for the training-progress plot.
+            # TRACKING: graph x-value for this evaluation point.
             evaluation_steps.append(completed_control_steps)
+            # TRACKING: graph y-value for this evaluation point.
             evaluation_scores.append(evaluation_score)
             # If this evaluation is the best so far, save the checkpoint and
             # remember these weights so they can be restored at the end.
