@@ -4,7 +4,6 @@ import mujoco
 import numpy as np
 
 from config import (
-    ANGULAR_VELOCITY_SCALE,
     DOWNWARD_ANGLE_NOISE,
     FALL_ANGLE,
     FORCE_LIMIT,
@@ -13,13 +12,12 @@ from config import (
     MAX_EPISODE_STEPS,
     MODEL_PATH,
     PHYSICS_TIMESTEP,
-    POSITION_SCALE,
     SUBSTEPS,
     SWING_UP_RATE_SCALE,
     TERMINATION_POSITION,
     UPRIGHT_CATCH_ANGLE,
-    VELOCITY_SCALE,
 )
+from observation_value import ObservationValue
 
 
 def wrap(angle: float) -> float:
@@ -148,40 +146,66 @@ class CartPoleEnv:
         # later fall can terminate the episode.
         self.caught = abs(wrap(float(pole_angle))) < UPRIGHT_CATCH_ANGLE
 
-    def get_observation(self) -> np.ndarray:
+    def get_cart_position(self) -> float:
+        """Objective: read the cart position from MuJoCo.
+
+        How it works: MuJoCo stores joint positions in data.qpos. In this model,
+        qpos[0] is the cart's horizontal position on the rail.
+        """
+        # qpos[0] means cart position. Wrapping it in a method keeps that array
+        # index knowledge inside the environment class.
+        return float(self.data.qpos[0])
+
+    def get_raw_pole_angle(self) -> float:
+        """Objective: read the raw pole angle from MuJoCo.
+
+        How it works: MuJoCo stores joint positions in data.qpos. In this model,
+        qpos[1] is the pole angle in radians, and it can keep increasing or
+        decreasing past pi when the pole spins around.
+        """
+        # qpos[1] means raw pole angle in radians.
+        return float(self.data.qpos[1])
+
+    def get_cart_velocity(self) -> float:
+        """Objective: read the cart velocity from MuJoCo.
+
+        How it works: MuJoCo stores joint velocities in data.qvel. In this
+        model, qvel[0] is the cart's horizontal velocity.
+        """
+        # qvel[0] means cart velocity.
+        return float(self.data.qvel[0])
+
+    def get_pole_angular_velocity(self) -> float:
+        """Objective: read how fast the pole angle is changing.
+
+        How it works: MuJoCo stores joint velocities in data.qvel. In this
+        model, qvel[1] is the pole's angular velocity in radians per second.
+        """
+        # qvel[1] means pole angular velocity.
+        return float(self.data.qvel[1])
+
+    def get_observation(self) -> ObservationValue:
         """Objective: build the neural-network observation vector.
 
         How it works: read MuJoCo position/velocity state, scale large values,
         and represent pole angle with sin/cos for smooth learning.
         """
-        # qpos[0] is cart position.
-        cart_position = self.data.qpos[0]
-        # qpos[1] is raw pole angle. It can go beyond [-pi, pi] as the pole spins.
-        pole_angle = self.data.qpos[1]
-        # qvel[0] is cart velocity.
-        cart_velocity = self.data.qvel[0]
-        # qvel[1] is pole angular velocity.
-        pole_angular_velocity = self.data.qvel[1]
-        # Return the state features the neural network sees. The values are
-        # scaled so they are closer to normal neural-network ranges.
-        return np.array(
-            [
-                # Normalize cart position by a rough expected rail distance.
-                cart_position / POSITION_SCALE,
-                # Normalize cart velocity by a rough expected speed.
-                cart_velocity / VELOCITY_SCALE,
-                # Use sin and cos instead of the raw angle so the observation is
-                # smooth around the wrap point between pi and -pi.
-                np.sin(pole_angle),
-                np.cos(pole_angle),
-                # Normalize angular velocity by a rough expected spin rate.
-                pole_angular_velocity / ANGULAR_VELOCITY_SCALE,
-            ],
-            # float32 matches PyTorch training tensors and saves memory.
-            dtype=np.float32,
+        # Read named values through helper methods instead of using qpos/qvel
+        # indexes here.
+        cart_position = self.get_cart_position()
+        pole_angle = self.get_raw_pole_angle()
+        cart_velocity = self.get_cart_velocity()
+        pole_angular_velocity = self.get_pole_angular_velocity()
+        # ObservationValue builds and holds the exact five-value NumPy array the
+        # network expects. Call get_value() when raw NumPy data is needed.
+        return ObservationValue(
+            cart_position=cart_position,
+            pole_angle=pole_angle,
+            cart_velocity=cart_velocity,
+            pole_angular_velocity=pole_angular_velocity,
         )
 
-    def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, float]]:
+    def step(self, action: np.ndarray) -> tuple[ObservationValue, float, bool, bool, dict[str, float]]:
         """Objective: apply one policy action and advance the environment.
 
         How it works: clip and scale the action into force, step MuJoCo several
@@ -205,11 +229,12 @@ class CartPoleEnv:
         # Read the next observation after the physics has advanced.
         observation = self.get_observation()
 
-        # Pull raw physical values out of MuJoCo for reward and termination.
-        cart_position = float(self.data.qpos[0])
-        raw_pole_angle = float(self.data.qpos[1])
-        cart_velocity = float(self.data.qvel[0])
-        pole_angular_velocity = float(self.data.qvel[1])
+        # Pull physical values through named helper methods for reward and
+        # termination. These helpers hide the MuJoCo qpos/qvel indexes.
+        cart_position = self.get_cart_position()
+        raw_pole_angle = self.get_raw_pole_angle()
+        cart_velocity = self.get_cart_velocity()
+        pole_angular_velocity = self.get_pole_angular_velocity()
 
         # Wrap the pole angle so reward logic treats equivalent rotations the
         # same way. For example, 2*pi is the same physical angle as 0.

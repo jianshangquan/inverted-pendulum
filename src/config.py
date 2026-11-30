@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parent.parent
 MODEL_PATH = ROOT / "3d-model" / "cartpole.xml"
 OUTPUT_DIR = ROOT / "output"
 CHECKPOINT_PATH = OUTPUT_DIR / "cartpole.pt"
-TRAINING_PLOT_PATH = OUTPUT_DIR / "training-progress.png"
 
 # Random seed makes training runs more repeatable.
 SEED = 42

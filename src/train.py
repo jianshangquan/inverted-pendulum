@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
-from action import convert_to_observation_tensor, to_numpy_action
+from action import to_numpy_action
 from checkpoint import save_checkpoint
 from config import (
     BALANCE_ANGLE_SPREAD,
@@ -25,7 +25,6 @@ from config import (
     ROLLOUT_STEPS,
     SEED,
     TOTAL_TIMESTEPS,
-    TRAINING_PLOT_PATH,
     UPDATE_EPOCHS,
     VALUE_COEFFICIENT,
     WIDEN_TIMESTEPS,
@@ -34,57 +33,125 @@ from device import training_device as choose_training_device
 from env import CartPoleEnv, wrap
 from gae import calculate_gae
 from network import ActorCritic
-from training_plot import save_training_plot
 
 
 def ppo_update(
+    # Actor-critic network being trained. The actor chooses actions; the critic
+    # predicts state values.
     network: ActorCritic,
+    # Optimizer that will change network weights after gradients are computed.
     optimizer: optim.Optimizer,
+    # Batch of states collected during rollout. Example shape: (2048, 5).
     observation_batch: torch.Tensor,
+    # Batch of unsquashed Gaussian actions sampled during rollout.
+    # Example shape: (2048, 1).
     raw_action_batch: torch.Tensor,
+    # Log probabilities from the old policy, saved during rollout. PPO compares
+    # these with new log probabilities after the network changes.
     old_log_probability_batch: torch.Tensor,
+    # Actor target from GAE. Positive means the sampled action was better than
+    # expected; negative means it was worse than expected.
     advantage_batch: torch.Tensor,
+    # Critic target from GAE. This is what the critic value prediction should
+    # move toward.
     return_batch: torch.Tensor,
 ) -> None:
+    """Run PPO optimization over one collected rollout.
+
+    Objective: update the actor and critic using the rollout batch.
+
+    How it works: shuffle rollout samples, split them into minibatches, re-score
+    the old actions under the current policy, compute PPO's clipped actor loss,
+    compute critic value loss, add an entropy bonus, then apply gradients.
+    """
+    # Number of rollout samples available for training. With the default config,
+    # this is usually ROLLOUT_STEPS = 2048, except possibly the final partial
+    # rollout near the end of training.
     total_sample_count = len(observation_batch)
 
+    # Reuse the same collected rollout for several passes. PPO can learn more
+    # from each environment sample this way.
     for _ in range(UPDATE_EPOCHS):
+        # Create a random ordering of sample indices, such as [105, 7, 932, ...].
+        # Shuffling prevents the network from learning only the time order of
+        # the rollout and makes minibatches more mixed.
         shuffled_sample_order = torch.randperm(total_sample_count, device=observation_batch.device)
 
+        # Walk through the shuffled indices in chunks of MINIBATCH_SIZE.
+        # Example with MINIBATCH_SIZE=64: indices 0:64, 64:128, ...
         for minibatch_start in range(0, total_sample_count, MINIBATCH_SIZE):
+            # Pick the index numbers for this minibatch.
             minibatch_indices = shuffled_sample_order[minibatch_start : minibatch_start + MINIBATCH_SIZE]
 
+            # Gather the states for this minibatch.
             minibatch_observations = observation_batch[minibatch_indices]
+            # Gather the exact raw actions sampled during rollout.
             minibatch_raw_actions = raw_action_batch[minibatch_indices]
+            # Gather the old log probabilities for those same actions.
             minibatch_old_log_probabilities = old_log_probability_batch[minibatch_indices]
+            # Gather the GAE advantages for actor learning.
             minibatch_advantages = advantage_batch[minibatch_indices]
+            # Gather the return targets for critic learning.
             minibatch_returns = return_batch[minibatch_indices]
 
+            # Re-score the old raw actions using the current network. Passing
+            # minibatch_raw_actions tells get_action_and_value() not to sample a
+            # new action, but to calculate how likely the old action is now.
+            # We ignore the returned action and raw_action with underscores
+            # because PPO only needs new_log_probabilities, entropy, and values.
             _, _, new_log_probabilities, entropy, new_values = network.get_action_and_value(
                 minibatch_observations,
                 minibatch_raw_actions,
             )
 
+            # PPO ratio = new_probability / old_probability.
+            # Because we store log probabilities, division becomes subtraction:
+            # exp(log_new - log_old).
+            # ratio > 1 means the new policy makes this action more likely.
+            # ratio < 1 means the new policy makes this action less likely.
             probability_ratio = torch.exp(new_log_probabilities - minibatch_old_log_probabilities)
+            # Normalize advantages inside this minibatch so they have mean 0 and
+            # standard deviation 1. This keeps policy-gradient sizes more stable.
+            # 1e-8 prevents division by zero if all advantages are identical.
             minibatch_advantages = (minibatch_advantages - minibatch_advantages.mean()) / (
                 minibatch_advantages.std(unbiased=False) + 1e-8
             )
 
+            # Unclipped objective: if advantage is positive, increase this
+            # action's probability; if negative, decrease it.
             unclipped_policy_objective = probability_ratio * minibatch_advantages
+            # Clipped objective: limit the ratio to a small range around 1.
+            # This prevents the actor from changing too much in one update.
             clipped_policy_objective = (
                 torch.clamp(probability_ratio, 1.0 - CLIP_EPSILON, 1.0 + CLIP_EPSILON)
                 * minibatch_advantages
             )
+            # PPO uses the smaller objective to be conservative. PyTorch
+            # optimizers minimize losses, so the actor objective is negated.
             actor_loss = -torch.minimum(unclipped_policy_objective, clipped_policy_objective).mean()
 
+            # Critic loss trains V(s). If new_values are far from minibatch_returns,
+            # the squared error is large. VALUE_COEFFICIENT controls how strongly
+            # this critic error affects total_loss.
             critic_loss = VALUE_COEFFICIENT * (minibatch_returns - new_values).pow(2).mean()
+            # Entropy measures policy randomness. Higher entropy means the
+            # Gaussian policy is still exploring.
             entropy_bonus = entropy.mean()
 
+            # Total PPO loss:
+            # - actor_loss improves action probabilities
+            # - critic_loss improves value predictions
+            # - entropy bonus is subtracted because more entropy is good for
+            #   exploration, while the optimizer minimizes total_loss
             total_loss = actor_loss + critic_loss - ENTROPY_COEFFICIENT * entropy_bonus
 
+            # Clear gradients from the previous minibatch before backprop.
             optimizer.zero_grad()
+            # Compute gradients of total_loss with respect to network weights.
             total_loss.backward()
+            # Clip gradient norm to avoid huge unstable weight updates.
             nn.utils.clip_grad_norm_(network.parameters(), MAX_GRAD_NORM)
+            # Apply the Adam optimizer step to update network weights.
             optimizer.step()
 
 
@@ -94,6 +161,47 @@ def train(
     checkpoint_path=CHECKPOINT_PATH,
     initial_network: ActorCritic | None = None,
 ) -> ActorCritic:
+    """Train the PPO actor-critic network.
+
+    Sample values during one normal run:
+
+        total_timesteps = 2_000_000
+        seed = 42
+        checkpoint_path = output/cartpole.pt
+        selected_device = cpu, cuda, or mps
+        completed_control_steps = 0, 2048, 4096, ... until total_timesteps
+        completed_ppo_updates = 0, 1, 2, ...
+        current_episode_reward = 0.0, then maybe 32.5, 800.0, 2500.0
+        finished_episode_rewards = [-15.2, 2860.4, 125.7, ...]
+
+    Sample values inside one rollout step:
+
+        observation shape = (5,)
+        observation_as_tensor shape = (1, 5)
+        action shape = (1, 1), example [[0.35]]
+        raw_action shape = (1, 1), example [[0.37]]
+        log_probability shape = (1,), example [-0.82]
+        value_estimate shape = (1,), example [12.4]
+        reward = -15.0, 0.8, 120.5, ...
+        terminated = False or True
+        truncated = False or True
+        bootstrap_value = 0.0 after true termination, otherwise V(next_state)
+
+    Sample values after converting rollout buffers into batches:
+
+        observation_batch shape = (2048, 5)
+        raw_action_batch shape = (2048, 1)
+        old_log_probability_batch shape = (2048,)
+        reward_batch shape = (2048,)
+        termination_batch shape = (2048,), values like 0.0 or 1.0
+        value_batch shape = (2048,)
+        next_value_batch shape = (2048,)
+        advantage_batch shape = (2048,)
+        return_batch shape = (2048,)
+
+    PPO uses the rollout batch to update the network. Evaluation periodically
+    checks the deterministic policy from the downward starting position.
+    """
     torch.manual_seed(seed)
     np.random.seed(seed)
 
@@ -110,22 +218,13 @@ def train(
 
     completed_control_steps = 0
     # TRACKING: total reward inside the current episode. This is only for
-    # terminal logging and the training-progress graph, not for PPO math.
+    # terminal logging, not for PPO math.
     current_episode_reward = 0.0
-    # TRACKING: x-axis positions for finished episode rewards in the graph.
-    finished_episode_steps: list[int] = []
-    # TRACKING: y-axis values for episode rewards in the graph.
+    # TRACKING: recent episode rewards for terminal average logging.
     finished_episode_rewards: list[float] = []
-    # TRACKING: x-axis positions for downward evaluation scores in the graph.
-    evaluation_steps: list[int] = []
-    # TRACKING: y-axis values for downward evaluation scores in the graph.
-    evaluation_scores: list[float] = []
     best_evaluation_score = float("-inf")
     best_network_weights = copy.deepcopy(network.state_dict())
     completed_ppo_updates = 0
-    # TRACKING: remembers whether progress plotting already failed, so training
-    # does not keep retrying and printing the same plotting error.
-    training_plot_disabled = False
 
     def sample_start_angle(completed_steps: int) -> float:
         if completed_steps < BALANCE_TIMESTEPS:
@@ -137,66 +236,64 @@ def train(
         return float(np.pi + np.random.uniform(-DOWNWARD_ANGLE_NOISE, DOWNWARD_ANGLE_NOISE))
 
     def evaluate_from_downward(evaluation_episode_count: int = 3) -> float:
+        # Evaluate the current policy from the hardest start: pole hanging down.
+        # This function does not train or update weights. It only returns a
+        # score telling us how often the pole stayed near upright.
+        # Sample score: 0.0 means never upright, 1.0 means upright for the whole
+        # final evaluation window.
+        # Remember whether the network was in train mode so we can restore it.
         was_in_training_mode = network.training
+        # Switch to eval mode for checking, not training. This tells PyTorch to
+        # use evaluation behavior for layers that behave differently during
+        # train vs test, such as Dropout or BatchNorm. This network mostly uses
+        # Linear/Tanh layers, but eval mode is still the correct habit.
         network.eval()
+        # One score per evaluation episode. Each score is in [0.0, 1.0].
         evaluation_scores: list[float] = []
         try:
+            # Run several independent downward-start episodes and average them.
             for _ in range(evaluation_episode_count):
+                # pi radians is hanging downward because upright is 0.
                 evaluation_environment.reset(pole_angle=np.pi)
                 observation = evaluation_environment.get_observation()
+                # Store 1.0 for each step where the pole is near upright, else 0.0.
                 upright_history: list[float] = []
                 for _ in range(evaluation_environment.max_episode_steps):
-                    observation_as_tensor = convert_to_observation_tensor(observation, selected_device)
+                    # Convert the current ObservationValue into a batch-1 tensor.
+                    observation_as_tensor = observation.to_tensor(selected_device)
                     with torch.no_grad():
+                        # Deterministic action uses the actor mean, not random
+                        # Gaussian sampling. Evaluation should measure the
+                        # learned behavior, not exploration noise.
                         action, _ = network.act_deterministic(observation_as_tensor)
+                    # Run the chosen action in the separate evaluation environment.
                     observation, _, terminated, truncated, _ = evaluation_environment.step(
                         to_numpy_action(action)
                     )
-                    pole_angle = wrap(float(evaluation_environment.data.qpos[1]))
+                    # Ask the environment for the raw pole angle, then wrap it
+                    # to [-pi, pi] before checking if it is near upright.
+                    pole_angle = wrap(evaluation_environment.get_raw_pole_angle())
+                    # Save whether this step counts as upright for evaluation.
                     upright_history.append(float(abs(pole_angle) < EVALUATION_UPRIGHT_ANGLE))
                     if terminated or truncated:
                         break
+                # Score only the final 200 steps. This rewards policies that
+                # not only swing up, but also keep holding near upright.
                 final_window = upright_history[-200:]
                 evaluation_scores.append(float(np.mean(final_window)) if final_window else 0.0)
         finally:
+            # Always restore the previous train/eval mode, even if evaluation
+            # exits early or raises an error.
             network.train(was_in_training_mode)
+        # Return the average upright-holding score across evaluation episodes.
         return float(np.mean(evaluation_scores))
 
-    def maybe_update_best(evaluation_score: float) -> None:
-        nonlocal best_evaluation_score, best_network_weights
-        if evaluation_score > best_evaluation_score:
-            best_evaluation_score = evaluation_score
-            best_network_weights = copy.deepcopy(network.state_dict())
-            save_checkpoint(checkpoint_path, network)
-            print(
-                f"best_policy_updated total_steps={completed_control_steps} "
-                f"evaluation_score={best_evaluation_score:.3f} path={checkpoint_path}"
-            )
-
-    def maybe_save_training_plot() -> None:
-        nonlocal training_plot_disabled
-        if training_plot_disabled:
-            return
-        try:
-            save_training_plot(
-                finished_episode_steps,
-                finished_episode_rewards,
-                evaluation_steps,
-                evaluation_scores,
-            )
-        except ImportError as error:
-            training_plot_disabled = True
-            print(f"training_plot_skipped install_matplotlib={error}")
-        except Exception as error:
-            training_plot_disabled = True
-            print(f"training_plot_disabled error={error}")
-
     environment.reset(pole_angle=sample_start_angle(completed_control_steps))
-    observation: np.ndarray = environment.get_observation()
+    observation = environment.get_observation()
     print(
         f"cart-pole PPO force±{environment.force_limit:.0f}N "
         f"control={CONTROL_TIMESTEP:.3f}s "
-        f"steps={total_timesteps} device={selected_device} plot={TRAINING_PLOT_PATH}"
+        f"steps={total_timesteps} device={selected_device}"
     )
 
     while completed_control_steps < total_timesteps:
@@ -208,11 +305,14 @@ def train(
         value_buffer: list[float] = []
         next_value_buffer: list[float] = []
 
-        for _ in range(ROLLOUT_STEPS):
+        for _ in range(ROLLOUT_STEPS): # 2048 loop
             # Convert the current NumPy observation from the environment into a
             # batch-1 Torch tensor on the selected training device. The network
             # expects a batch dimension, so one state becomes shape (1, features).
-            observation_as_tensor = convert_to_observation_tensor(observation, selected_device)
+            # This is the current state s_t. The actor uses it to choose the
+            # action, and the critic uses it to estimate V(s_t).
+            # Sample: observation shape (5,) -> observation_as_tensor shape (1, 5).
+            observation_as_tensor = observation.to_tensor(selected_device)
 
             # We are collecting experience here, not updating weights yet.
             # no_grad() avoids building a large computation graph for every
@@ -232,6 +332,11 @@ def train(
                 #   reward with what actually happened.
                 # The underscore ignores entropy during rollout because entropy
                 # is only needed inside the PPO update loss.
+                # Sample output shapes/values:
+                # action=[[0.35]], 
+                # raw_action=[[0.37]],
+                # log_probability=[-0.82], 
+                # value_estimate=[12.4]
                 action, raw_action, log_probability, _, value_estimate = network.get_action_and_value(
                     observation_as_tensor
                 )
@@ -244,6 +349,13 @@ def train(
             # (action_size,), so to_numpy_action() removes that leading 1.
             # The environment returns the next state, reward, and whether the
             # episode ended because of failure or timeout.
+            # Sample:
+            # action=tensor([[0.35]]) -> to_numpy_action(action)=array([0.35])
+            # next_observation=array([0.02, 0.10, 0.95, 0.31, -0.20])
+            # reward=1.72, 
+            # terminated=False, 
+            # truncated=False
+            # The final "_" ignores info, for example {"upright": 1.0}.
             next_observation, reward, terminated, truncated, _ = environment.step(
                 to_numpy_action(action)
             )
@@ -268,7 +380,12 @@ def train(
                 # predicted V(next_state) is the bootstrap_value.
                 # Convert the next observation into the tensor shape/device that
                 # the network expects, just like we did for the current state.
-                next_observation_as_tensor = convert_to_observation_tensor(next_observation, selected_device)
+                # This is the next state s_{t+1}. The actor does not choose a new
+                # rollout action from it here; the critic only estimates
+                # V(s_{t+1}) so GAE can estimate future reward.
+                # Sample: next_observation shape (5,) ->
+                # next_observation_as_tensor shape (1, 5).
+                next_observation_as_tensor = next_observation.to_tensor(selected_device)
                 # We only need a prediction, not a training update, so do not
                 # record gradients for this forward pass.
                 with torch.no_grad():
@@ -283,7 +400,7 @@ def train(
 
             # Save the state before the action. PPO trains on (state, action,
             # reward, next_value) tuples collected by the old policy.
-            observation_buffer.append(observation)
+            observation_buffer.append(np.asarray(observation, dtype=np.float32))
             # Save the raw Gaussian action, not the tanh-squashed action. The
             # policy distribution lives in raw-action space, and the tanh
             # correction in network.py handles the squashed force probability.
@@ -314,10 +431,7 @@ def train(
 
             if episode_finished:
                 # Record where the episode ended and how much reward it earned.
-                # These lists feed the training-progress graph.
-                # TRACKING: graph x-value for this finished episode.
-                finished_episode_steps.append(completed_control_steps)
-                # TRACKING: graph y-value for this finished episode.
+                # TRACKING: used for terminal average reward logging.
                 finished_episode_rewards.append(current_episode_reward)
                 # Print a short smoothed reward using the last 20 finished
                 # episodes. This is easier to read than one noisy episode reward.
@@ -336,7 +450,7 @@ def train(
                 environment.reset(pole_angle=sample_start_angle(completed_control_steps))
                 # reset() changes the MuJoCo state; get_observation() reads the
                 # new starting observation for the next episode.
-                observation = environment.get_observation()
+                observation = environment.get_observation().get_value()
 
             if completed_control_steps >= total_timesteps:
                 # Stop collecting this rollout early if the requested training
@@ -405,6 +519,9 @@ def train(
         # - advantage_batch: how much better or worse each action was than the
         #   critic expected. The actor uses this to learn which actions to favor.
         # - return_batch: the target value the critic should learn to predict.
+        # Tiny sample from the example in gae.py:
+        # reward=[1.0, 1.0], value=[0.5, 0.5] can return
+        # advantage_batch=[1.46525, 0.5] and return_batch=[1.96525, 1.0].
         advantage_batch, return_batch = calculate_gae(
             reward_batch,
             termination_batch,
@@ -450,18 +567,16 @@ def train(
                 f"evaluation_from_downward total_steps={completed_control_steps} "
                 f"score={evaluation_score:.3f}"
             )
-            # Save the x-axis and y-axis values for the training-progress plot.
-            # TRACKING: graph x-value for this evaluation point.
-            evaluation_steps.append(completed_control_steps)
-            # TRACKING: graph y-value for this evaluation point.
-            evaluation_scores.append(evaluation_score)
             # If this evaluation is the best so far, save the checkpoint and
             # remember these weights so they can be restored at the end.
-            maybe_update_best(evaluation_score)
-        # Save or refresh output/training-progress.png after every PPO update.
-        # If matplotlib is missing or plotting fails, maybe_save_training_plot()
-        # disables future plot attempts so training can continue.
-        maybe_save_training_plot()
+            if evaluation_score > best_evaluation_score:
+                best_evaluation_score = evaluation_score
+                best_network_weights = copy.deepcopy(network.state_dict())
+                save_checkpoint(checkpoint_path, network)
+                print(
+                    f"best_policy_updated total_steps={completed_control_steps} "
+                    f"evaluation_score={best_evaluation_score:.3f} path={checkpoint_path}"
+                )
 
     network.load_state_dict(best_network_weights)
     save_checkpoint(checkpoint_path, network)

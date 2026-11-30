@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="420" viewBox="0 0 980 420" role="img" aria-labelledby="title desc">
+  <title id="title">PPO cart-pole training flow</title>
+  <desc id="desc">A flow diagram showing observation, actor-critic network, Gaussian policy, MuJoCo step, rollout batch, GAE, and PPO update.</desc>
+  <rect width="980" height="420" fill="#ffffff"/>
+  <text x="490" y="36" text-anchor="middle" font-family="Arial, sans-serif" font-size="26" font-weight="700" fill="#111827">How PPO Training Works</text>
+
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#374151"/>
+    </marker>
+  </defs>
+
+  <rect x="40" y="80" width="150" height="82" rx="14" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text x="115" y="112" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#1e3a8a">Observation</text>
+  <text x="115" y="137" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#1e3a8a">state s_t</text>
+  <text x="115" y="154" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" fill="#1e3a8a">shape (1, 5)</text>
+
+  <path d="M200 121 L250 121" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="260" y="72" width="175" height="98" rx="14" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text x="347" y="103" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#4c1d95">Actor-Critic</text>
+  <text x="347" y="128" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#4c1d95">actor: action_mean</text>
+  <text x="347" y="147" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#4c1d95">critic: V(s_t)</text>
+
+  <path d="M445 121 L495 121" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="505" y="72" width="190" height="98" rx="14" fill="#fae8ff" stroke="#c026d3" stroke-width="2"/>
+  <text x="600" y="102" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#86198f">Gaussian Policy</text>
+  <text x="600" y="127" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#86198f">Normal(mean, std)</text>
+  <text x="600" y="146" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#86198f">sample raw_action</text>
+
+  <path d="M705 121 L755 121" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="765" y="72" width="175" height="98" rx="14" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="852" y="103" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#14532d">MuJoCo Step</text>
+  <text x="852" y="128" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#14532d">tanh action</text>
+  <text x="852" y="147" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#14532d">reward + next state</text>
+
+  <path d="M852 180 C852 230, 115 230, 115 172" fill="none" stroke="#94a3b8" stroke-width="3" stroke-dasharray="8 8" marker-end="url(#arrow)"/>
+  <text x="490" y="219" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#475569">repeat for ROLLOUT_STEPS = 2048</text>
+
+  <rect x="95" y="275" width="190" height="88" rx="14" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="190" y="306" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#92400e">Rollout Batch</text>
+  <text x="190" y="331" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#92400e">rewards, values,</text>
+  <text x="190" y="350" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#92400e">actions, log_probs</text>
+
+  <path d="M295 319 L365 319" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="375" y="275" width="190" height="88" rx="14" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  <text x="470" y="306" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#991b1b">GAE</text>
+  <text x="470" y="331" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#991b1b">advantage_batch</text>
+  <text x="470" y="350" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#991b1b">return_batch</text>
+
+  <path d="M575 319 L645 319" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="655" y="275" width="230" height="88" rx="14" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+  <text x="770" y="306" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="700" fill="#0c4a6e">PPO Update</text>
+  <text x="770" y="331" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#0c4a6e">actor learns action probability</text>
+  <text x="770" y="350" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#0c4a6e">critic learns value target</text>
+</svg>
