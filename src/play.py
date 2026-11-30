@@ -5,7 +5,7 @@ import time
 import numpy as np
 import torch
 
-from action import observation_tensor, to_numpy_action
+from action import convert_to_observation_tensor, to_numpy_action
 from config import CONTROL_TIMESTEP, MAX_EPISODE_STEPS, PLAY_RESET_SECONDS
 from env import CartPoleEnv
 from network import ActorCritic
@@ -27,7 +27,7 @@ def rollout_policy(
         current_episode_length = 0
 
         for _ in range(MAX_EPISODE_STEPS):
-            observation_as_tensor = observation_tensor(observation, device)
+            observation_as_tensor = convert_to_observation_tensor(observation, device)
             with torch.no_grad():
                 action, _ = network.act_deterministic(observation_as_tensor)
             observation, reward, terminated, truncated, _ = environment.step(
@@ -74,7 +74,7 @@ def play_policy(network: ActorCritic, device: torch.device) -> None:
     with mujoco.viewer.launch_passive(environment.model, environment.data) as viewer:
         while viewer.is_running():
             step_started_at = time.time()
-            observation_as_tensor = observation_tensor(observation, device)
+            observation_as_tensor = convert_to_observation_tensor(observation, device)
             with torch.no_grad():
                 action, _ = network.act_deterministic(observation_as_tensor)
             observation, _, _, truncated, _ = environment.step(to_numpy_action(action))

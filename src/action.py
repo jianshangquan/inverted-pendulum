@@ -4,7 +4,7 @@ import numpy as np
 import torch
 
 
-def observation_tensor(observation: np.ndarray, device: torch.device) -> torch.Tensor:
+def convert_to_observation_tensor(observation: np.ndarray, device: torch.device) -> torch.Tensor:
     """Turn one NumPy observation into a batch-1 float tensor for the network.
 
     Example shape: (5,) -> (1, 5)
