@@ -1,0 +1,5 @@
+[project]
+name = "inverted-pendulum"
+version = "0.1.0"
+description = "MuJoCo cart-pole inverted pendulum trained with PPO"
+requires-python = ">=3.10"

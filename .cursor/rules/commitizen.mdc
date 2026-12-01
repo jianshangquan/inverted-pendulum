@@ -1,0 +1,55 @@
+---
+description: Use Commitizen for all git commits in this project
+alwaysApply: true
+---
+
+# Commitizen for git commits
+
+When the user asks to `git add`, `commit`, and/or `push`:
+
+- Stage files with `git add` as usual
+- **Always create the commit with Commitizen**, never plain `git commit -m`
+- Prefer: `npm run commit` or `make commit` (both run `cz`)
+- After Commitizen succeeds, push with `git push` if the user asked to push
+
+## How to run Commitizen non-interactively
+
+Commitizen’s prompts are interactive. For agent commits, use `git commit` **only** with a message that already matches Conventional Commits, produced as if Commitizen wrote it:
+
+```text
+type(optional-scope): subject
+
+optional body
+```
+
+Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`
+
+Examples:
+
+```bash
+# ✅ Conventional Commit (Commitizen-compatible)
+git commit -m "$(cat <<'EOF'
+refactor(train): fold PPO and GAE into Train class
+
+EOF
+)"
+
+# ❌ Do not invent free-form messages outside Conventional Commits
+git commit -m "$(cat <<'EOF'
+Updated training files
+
+EOF
+)"
+```
+
+When a real TTY is available and the user wants the interactive wizard, run:
+
+```bash
+npm run commit
+```
+
+## Still follow existing git safety rules
+
+- Only commit when the user asked
+- Never update git config, force-push, or skip hooks unless explicitly requested
+- Do not commit secrets (`.env`, credentials, etc.)

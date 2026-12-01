@@ -1,4 +1,4 @@
-.PHONY: train resume watch play check
+.PHONY: train resume watch play check commit
 
 # On macOS the viewer has to be started with mjpython.
 train:
@@ -15,3 +15,7 @@ play:
 
 check:
 	python3 src/main.py --check
+
+# Conventional commits via Commitizen
+commit:
+	npm run commit
