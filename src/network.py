@@ -7,7 +7,7 @@ from torch.distributions import Normal
 from config import ACTION_SIZE, HIDDEN_SIZE, INITIAL_LOG_STD, OBSERVATION_SIZE
 
 
-class ActorCritic(nn.Module):
+class ActorCriticNetwork(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         # မြန်မာ: shared network က actor နဲ့ critic နှစ်ခုလုံးအတွက် common

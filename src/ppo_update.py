@@ -11,7 +11,7 @@ from config import (
     UPDATE_EPOCHS,
     VALUE_COEFFICIENT,
 )
-from network import ActorCritic
+from network import ActorCriticNetwork
 
 ### PPO Update Explanation
 #
@@ -70,7 +70,7 @@ def ppo_update(
     # predicts state values.
     # မြန်မာ: train လုပ်မယ့် actor-critic network ဖြစ်တယ်။ actor က action
     # ရွေးပြီး critic က state value ကိုခန့်မှန်းတယ်။
-    network: ActorCritic,
+    network: ActorCriticNetwork,
     # Optimizer that will change network weights after gradients are computed.
     # မြန်မာ: gradient တွက်ပြီးနောက် network weight တွေကိုပြောင်းပေးမယ့် optimizer။
     optimizer: optim.Optimizer,

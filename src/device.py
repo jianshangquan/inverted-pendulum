@@ -13,14 +13,16 @@ from __future__ import annotations
 import torch
 
 
-def training_device() -> torch.device:
-    """ရနိုင်တဲ့ အမြန်ဆုံး ပရိုဆက်ဆာကို ပြန်ပေးတယ်။
-    Return the fastest processor that is available.
-    """
-    has_nvidia_gpu: bool = torch.cuda.is_available()
-    if has_nvidia_gpu:
-        return torch.device("cuda")
-    has_apple_gpu: bool = torch.backends.mps.is_available()
-    if has_apple_gpu:
-        return torch.device("mps")
-    return torch.device("cpu")
+class Device:
+    @staticmethod
+    def training_device() -> torch.device:
+        """ရနိုင်တဲ့ အမြန်ဆုံး ပရိုဆက်ဆာကို ပြန်ပေးတယ်။
+        Return the fastest processor that is available.
+        """
+        has_nvidia_gpu: bool = torch.cuda.is_available()
+        if has_nvidia_gpu:
+            return torch.device("cuda")
+        has_apple_gpu: bool = torch.backends.mps.is_available()
+        if has_apple_gpu:
+            return torch.device("mps")
+        return torch.device("cpu")

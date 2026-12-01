@@ -8,11 +8,11 @@ import torch
 from action import to_numpy_action
 from config import CONTROL_TIMESTEP, MAX_EPISODE_STEPS, PLAY_RESET_SECONDS
 from env import CartPoleEnv
-from network import ActorCritic
+from network import ActorCriticNetwork
 
 
 def rollout_policy(
-    network: ActorCritic,
+    network: ActorCriticNetwork,
     device: torch.device,
     episode_count: int = 1,
 ) -> tuple[float, float]:
@@ -49,7 +49,7 @@ def rollout_policy(
 
 
 def check_policy(
-    network: ActorCritic,
+    network: ActorCriticNetwork,
     device: torch.device,
     episode_count: int = 5,
 ) -> bool:
@@ -62,7 +62,7 @@ def check_policy(
     return True
 
 
-def play_policy(network: ActorCritic, device: torch.device) -> None:
+def play_policy(network: ActorCriticNetwork, device: torch.device) -> None:
     import mujoco.viewer
 
     environment = CartPoleEnv()

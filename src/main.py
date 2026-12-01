@@ -5,8 +5,8 @@ from pathlib import Path
 
 import torch
 
-from checkpoint import load_checkpoint
-from device import training_device
+from checkpoint import Checkpoint
+from device import Device
 from config import CHECKPOINT_PATH, SEED, TOTAL_TIMESTEPS
 from play import check_policy, play_policy
 from train import train
@@ -27,29 +27,28 @@ def main() -> None:
     command_line_arguments = parse_args()
     # Playback/check stay on CPU. Training uses the fastest available chip.
     playback_device = torch.device("cpu")
-    selected_training_device = training_device()
+    selected_training_device = Device.training_device()
 
     if command_line_arguments.check:
-        checkpoint_path = command_line_arguments.resume or CHECKPOINT_PATH
-        network = load_checkpoint(checkpoint_path, playback_device)
+        checkpoint = Checkpoint(command_line_arguments.resume or CHECKPOINT_PATH)
+        network = checkpoint.load(playback_device)
         check_policy(network, playback_device)
         return
 
     if command_line_arguments.play is not None or command_line_arguments.watch:
-        checkpoint_path = (
+        checkpoint = Checkpoint(
             command_line_arguments.play
             or command_line_arguments.resume
             or CHECKPOINT_PATH
         )
-        network = load_checkpoint(checkpoint_path, playback_device)
+        network = checkpoint.load(playback_device)
         play_policy(network, playback_device)
         return
 
     initial_network = None
     if command_line_arguments.resume is not None:
-        initial_network = load_checkpoint(
-            command_line_arguments.resume,
-            selected_training_device,
+        initial_network = Checkpoint(command_line_arguments.resume).load(
+            selected_training_device
         )
 
     train(
