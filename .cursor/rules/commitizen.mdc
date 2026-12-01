@@ -1,5 +1,5 @@
 ---
-description: Use Commitizen with emoji conventional commits
+description: Use Commitizen with emoji type(scope) conventional commits
 alwaysApply: true
 ---
 
@@ -12,10 +12,12 @@ When the user asks to `git add`, `commit`, and/or `push`:
 - Prefer: `npm run commit` or `make commit` (both run `cz` via `cz-git` + emoji)
 - After Commitizen succeeds, push with `git push` if the user asked to push
 
-## Commit message format (emoji + conventional)
+## Required message format
+
+Always use **emoji + type(scope): subject** — scope parentheses are required:
 
 ```text
-emoji type(optional-scope): subject
+emoji type(scope): subject
 
 optional body
 ```
@@ -32,12 +34,26 @@ EOF
 
 # ✅
 git commit -m "$(cat <<'EOF'
-♻️ refactor(train): fold PPO and GAE into Train class
+♻️ refactor(play): convert helpers to Play class
 
 EOF
 )"
 
-# ❌
+# ✅
+git commit -m "$(cat <<'EOF'
+🏗️ build(tooling): switch Commitizen to cz-git emoji theme
+
+EOF
+)"
+
+# ❌ missing scope parentheses
+git commit -m "$(cat <<'EOF'
+✨ feat: add Tracking class
+
+EOF
+)"
+
+# ❌ free-form
 git commit -m "$(cat <<'EOF'
 Updated training files
 
@@ -45,23 +61,19 @@ EOF
 )"
 ```
 
-Common types:
+Common types / scopes:
 
-| Emoji | Type | Use for |
-|-------|------|---------|
-| ✨ | `feat` | new feature |
-| 🐛 | `fix` | bug fix |
-| 📝 | `docs` | documentation |
-| 💄 | `style` | formatting only |
-| ♻️ | `refactor` | refactor, no behavior change |
-| ⚡ | `perf` | performance |
-| ✅ | `test` | tests |
-| 🏗️ | `build` | build system / deps |
-| 👷 | `ci` | CI |
-| 🔧 | `chore` | maintenance |
-| ⏪ | `revert` | revert |
+| Emoji | Type | Scopes (examples) |
+|-------|------|-------------------|
+| ✨ | `feat()` | `train`, `play`, `env`, `network`, `tracking` |
+| 🐛 | `fix()` | same |
+| 📝 | `docs()` | `readme`, `explain` |
+| ♻️ | `refactor()` | `train`, `play`, `env` |
+| 🏗️ | `build()` | `deps`, `tooling` |
+| 🔧 | `chore()` | `tooling` |
+| ⏪ | `revert()` | previous scope |
 
-When a real TTY is available, run the interactive wizard:
+When a real TTY is available, run:
 
 ```bash
 npm run commit

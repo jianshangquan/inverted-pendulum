@@ -8,7 +8,76 @@
     "commitizen": {
       "path": "./node_modules/cz-git",
       "useEmoji": true,
-      "emojiAlign": "center"
+      "emojiAlign": "left",
+      "allowCustomScopes": true,
+      "allowEmptyScopes": false,
+      "scopes": [
+        "train",
+        "play",
+        "env",
+        "network",
+        "tracking",
+        "buffer",
+        "deps",
+        "tooling"
+      ],
+      "types": [
+        {
+          "value": "feat",
+          "name": "feat():     A new feature",
+          "emoji": ":sparkles:"
+        },
+        {
+          "value": "fix",
+          "name": "fix():      A bug fix",
+          "emoji": ":bug:"
+        },
+        {
+          "value": "docs",
+          "name": "docs():     Documentation only changes",
+          "emoji": ":memo:"
+        },
+        {
+          "value": "style",
+          "name": "style():    Code style (formatting, semicolons, etc)",
+          "emoji": ":lipstick:"
+        },
+        {
+          "value": "refactor",
+          "name": "refactor(): Code change that neither fixes a bug nor adds a feature",
+          "emoji": ":recycle:"
+        },
+        {
+          "value": "perf",
+          "name": "perf():     Performance improvement",
+          "emoji": ":zap:"
+        },
+        {
+          "value": "test",
+          "name": "test():     Adding or correcting tests",
+          "emoji": ":white_check_mark:"
+        },
+        {
+          "value": "build",
+          "name": "build():    Build system or dependency changes",
+          "emoji": ":building_construction:"
+        },
+        {
+          "value": "ci",
+          "name": "ci():       CI configuration changes",
+          "emoji": ":construction_worker:"
+        },
+        {
+          "value": "chore",
+          "name": "chore():    Other changes that don't modify src or tests",
+          "emoji": ":wrench:"
+        },
+        {
+          "value": "revert",
+          "name": "revert():   Revert a previous commit",
+          "emoji": ":rewind:"
+        }
+      ]
     }
   },
   "devDependencies": {
