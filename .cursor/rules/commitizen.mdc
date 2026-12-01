@@ -1,5 +1,5 @@
 ---
-description: Use Commitizen for all git commits in this project
+description: Use Commitizen with emoji conventional commits
 alwaysApply: true
 ---
 
@@ -8,33 +8,36 @@ alwaysApply: true
 When the user asks to `git add`, `commit`, and/or `push`:
 
 - Stage files with `git add` as usual
-- **Always create the commit with Commitizen**, never plain `git commit -m`
-- Prefer: `npm run commit` or `make commit` (both run `cz`)
+- **Always create the commit with Commitizen**, never plain free-form `git commit -m`
+- Prefer: `npm run commit` or `make commit` (both run `cz` via `cz-git` + emoji)
 - After Commitizen succeeds, push with `git push` if the user asked to push
 
-## How to run Commitizen non-interactively
-
-Commitizen’s prompts are interactive. For agent commits, use `git commit` **only** with a message that already matches Conventional Commits, produced as if Commitizen wrote it:
+## Commit message format (emoji + conventional)
 
 ```text
-type(optional-scope): subject
+emoji type(optional-scope): subject
 
 optional body
 ```
 
-Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`
-
 Examples:
 
 ```bash
-# ✅ Conventional Commit (Commitizen-compatible)
+# ✅
 git commit -m "$(cat <<'EOF'
-refactor(train): fold PPO and GAE into Train class
+✨ feat(train): add Tracking class for episode metrics
 
 EOF
 )"
 
-# ❌ Do not invent free-form messages outside Conventional Commits
+# ✅
+git commit -m "$(cat <<'EOF'
+♻️ refactor(train): fold PPO and GAE into Train class
+
+EOF
+)"
+
+# ❌
 git commit -m "$(cat <<'EOF'
 Updated training files
 
@@ -42,7 +45,23 @@ EOF
 )"
 ```
 
-When a real TTY is available and the user wants the interactive wizard, run:
+Common types:
+
+| Emoji | Type | Use for |
+|-------|------|---------|
+| ✨ | `feat` | new feature |
+| 🐛 | `fix` | bug fix |
+| 📝 | `docs` | documentation |
+| 💄 | `style` | formatting only |
+| ♻️ | `refactor` | refactor, no behavior change |
+| ⚡ | `perf` | performance |
+| ✅ | `test` | tests |
+| 🏗️ | `build` | build system / deps |
+| 👷 | `ci` | CI |
+| 🔧 | `chore` | maintenance |
+| ⏪ | `revert` | revert |
+
+When a real TTY is available, run the interactive wizard:
 
 ```bash
 npm run commit
