@@ -1,0 +1,6 @@
+{
+  "python.defaultInterpreterPath": "/Library/Frameworks/Python.framework/Versions/3.10/bin/python3",
+  "mypy-type-checker.preferDaemon": false,
+  "python.analysis.extraPaths": ["${workspaceFolder}/src"],
+  "python.pyrefly.configPath": "${workspaceFolder}/pyrefly.toml"
+}

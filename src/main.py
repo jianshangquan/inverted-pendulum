@@ -8,8 +8,8 @@ import torch
 from checkpoint import Checkpoint
 from device import Device
 from config import CHECKPOINT_PATH, SEED, TOTAL_TIMESTEPS
-from play import check_policy, play_policy
-from train import train
+from play import Play
+from train import Train
 
 
 def parse_args() -> argparse.Namespace:
@@ -32,7 +32,7 @@ def main() -> None:
     if command_line_arguments.check:
         checkpoint = Checkpoint(command_line_arguments.resume or CHECKPOINT_PATH)
         network = checkpoint.load(playback_device)
-        check_policy(network, playback_device)
+        Play(network, playback_device).check()
         return
 
     if command_line_arguments.play is not None or command_line_arguments.watch:
@@ -42,7 +42,7 @@ def main() -> None:
             or CHECKPOINT_PATH
         )
         network = checkpoint.load(playback_device)
-        play_policy(network, playback_device)
+        Play(network, playback_device).run()
         return
 
     initial_network = None
@@ -51,12 +51,12 @@ def main() -> None:
             selected_training_device
         )
 
-    train(
+    Train(
         total_timesteps=command_line_arguments.steps,
         seed=command_line_arguments.seed,
         checkpoint_path=CHECKPOINT_PATH,
         initial_network=initial_network,
-    )
+    ).run()
 
 
 if __name__ == "__main__":

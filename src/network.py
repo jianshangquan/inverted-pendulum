@@ -57,7 +57,7 @@ class ActorCriticNetwork(nn.Module):
     # မြန်မာ: ဒီ function က PPO actor ရဲ့ action ရွေးတဲ့ mechanism ဖြစ်တယ်။
     # observation ယူ၊ Gaussian mean/std တည်ဆောက်၊ action sample လုပ်၊ tanh နဲ့
     # [-1, 1] ထဲကပ်၊ log probability နဲ့ entropy တွက်ပြီး PPO အတွက်ပြန်ပေးတယ်။
-    def predict_action_and_value(
+    def predict_action_and_critic_value(
         self,
         observation: torch.Tensor,
         raw_action: torch.Tensor | None = None,

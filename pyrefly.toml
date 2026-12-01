@@ -1,0 +1,4 @@
+project-includes = ["src/**/*.py"]
+search-path = ["src"]
+python-interpreter-path = "/Library/Frameworks/Python.framework/Versions/3.10/bin/python3"
+infer-with-first-use = false
