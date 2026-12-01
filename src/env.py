@@ -205,21 +205,18 @@ class CartPoleEnv:
             pole_angular_velocity=pole_angular_velocity,
         )
 
-    def step(self, action: np.ndarray) -> tuple[ObservationValue, float, bool, bool, dict[str, float]]:
-        """Objective: apply one policy action and advance the environment.
+    def apply_action(self, action: np.ndarray) -> float:
+        """Apply one control action: set force and run MuJoCo physics only.
 
-        How it works: clip and scale the action into force, step MuJoCo several
-        physics substeps, compute observation/reward, and return termination
-        flags in Gym style.
+        Returns:
+            force_command: clipped normalized action in [-1, 1]. Needed later
+            by score_transition() for the small force penalty.
 
-        မြန်မာ: policy က action တစ်ခုထုတ်ပြီး environment ကို တစ်ဆင့်ရှေ့တိုးစေတယ်။
-        action ကို force အဖြစ်ပြောင်း၊ MuJoCo physics ကို substep အများကြီး
-        run၊ observation/reward/done flag တွေကို ပြန်ပေးတယ်။
+        မြန်မာ: action ကို force အဖြစ်တင်ပြီး MuJoCo substep တွေပဲ run တယ်။
+        observation/reward မတွက်သေးဘူး။
         """
         # The policy outputs a normalized action. Convert any array shape into a
         # single scalar, then clip to [-1, 1] so the force command stays valid.
-        # မြန်မာ: policy action က [-1, 1] အတွင်းရှိရမယ်။ အဲဒီ range ထဲမှာပဲ
-        # force command ကိုထားဖို့ clip လုပ်တယ်။
         #
         # np.clip(value, -1.0, 1.0) means:
         # - value < -1.0 becomes -1.0
@@ -227,48 +224,38 @@ class CartPoleEnv:
         # - value > 1.0 becomes 1.0
         #
         # Example: -2.5 -> -1.0, 0.3 -> 0.3, 3.0 -> 1.0.
-        # မြန်မာ: np.clip က တန်ဖိုးကို အနည်းဆုံး -1.0 နဲ့ အများဆုံး 1.0
-        # ကြားထဲမှာပဲထားပေးတယ်။
-        # np.asarray(action) converts the input into a NumPy array even if the
-        # caller passed a list, scalar-like value, or shaped array.
-        # မြန်မာ: action ကို NumPy array အဖြစ်ပြောင်းတယ်။
+        # np.asarray(action) converts list/scalar-like input into a NumPy array.
         action_array = np.asarray(action)
         # reshape(-1) flattens any shape into one long list. Example:
         # [[0.25]] becomes [0.25]. Then [0] takes the first action value because
         # this cart-pole has only one actuator.
-        # မြန်မာ: reshape(-1) က shape မတူတာတွေကို တစ်ကြောင်းတည်း flatten
-        # လုပ်တယ်။ [0] က ပထမ action တန်ဖိုးကိုယူတာ။
         action_scalar = float(action_array.reshape(-1)[0])
-        # force_command is the final safe normalized motor command. It is still
-        # not measured in newtons yet; it only says "full left" (-1), "no push"
-        # (0), or "full right" (1), including values in between.
-        # မြန်မာ: force_command က safe ဖြစ်အောင် clip လုပ်ပြီးသား normalized
-        # motor command ဖြစ်တယ်။ Newton force မဟုတ်သေးဘူး။
+        # force_command is the safe normalized motor command in [-1, 1].
+        # It is not newtons yet: -1 = full left, 0 = no push, 1 = full right.
         force_command = float(np.clip(action_scalar, -1.0, 1.0))
         # Scale the normalized command into the real force range from the model.
-        # မြန်မာ: normalized action ကို တကယ်သုံးမယ့် motor force အရွယ်အစားအဖြစ်ပြောင်းတယ်။
         applied_force = force_command * self.force_limit
         # data.ctrl[0] is the actuator control input for the cart motor.
-        # မြန်မာ: data.ctrl[0] က cart motor ကိုပေးမယ့် force command ဖြစ်တယ်။
         self.data.ctrl[0] = applied_force
-        # One policy/control step is 20 ms, but one MuJoCo physics step is only 2 ms. 
-        # SUBSTEPS is 10, so this loop does 10 tiny physics steps:
-        # 10 * 2 ms = 20 ms. During those 20 ms, the cart keeps using the same
-        # force command from self.data.ctrl[0].
-        # မြန်မာ: policy က action အသစ်ကို 20 ms တစ်ခါပဲရွေးတယ်။ ဒါပေမယ့်
-        # physics က 2 ms တစ်ခါ update ဖြစ်တယ်။ အဲဒါကြောင့် force တူတူနဲ့
-        # MuJoCo ကို 10 ကြိမ် step လုပ်ပြီး 20 ms ပြည့်အောင်လုပ်တယ်။
+        # One policy/control step is 20 ms; one MuJoCo physics step is 2 ms.
+        # SUBSTEPS=10 -> 10 * 2 ms = 20 ms with the same force command.
         for _ in range(SUBSTEPS):
             mujoco.mj_step(self.model, self.data)
         # Count one policy/control step, not one internal MuJoCo substep.
-        # မြန်မာ: ဒီ counter က policy/control step ကိုရေတွက်တာ၊ MuJoCo substep
-        # တစ်ကြိမ်ချင်းကို မရေတွက်ဘူး။
         self.step_count += 1
+        return force_command
 
-        # Read the next observation after the physics has advanced.
-        # မြန်မာ: physics ရှေ့တိုးပြီးနောက် network အတွက် observation အသစ်ယူတယ်။
-        observation: ObservationValue = self.get_observation()
+    def calculate_score_of_given_observation(
+        self,
+        observation: ObservationValue,
+        force_command: float,
+    ) -> tuple[float, dict[str, float]]:
+        """Compute reward (and info) after physics. Does not check done flags.
 
+        Call is_terminated(observation) and is_truncated() separately.
+
+        မြန်မာ: reward ပဲတွက်တယ်။ terminated/truncated ကို သီးခြား function နဲ့စစ်။
+        """
         # Wrap the pole angle so reward logic treats equivalent rotations the
         # same way. MuJoCo's raw angle can keep growing if the pole spins:
         # 0, 2*pi, and 4*pi are different raw numbers but the same physical
@@ -278,69 +265,29 @@ class CartPoleEnv:
         # - 0 means the pole is upright.
         # - pi or -pi means the pole is hanging downward.
         # - pi/2 or -pi/2 means the pole is sideways.
-        # မြန်မာ: pole လှည့်သွားရင် raw angle က 2*pi, 4*pi စသဖြင့် ကြီးသွားနိုင်တယ်။
-        # wrap(...) က အဲဒီ angle ကို [-pi, pi] ထဲပြန်ထည့်တယ်။ 0 က မတ်တတ်၊
-        # pi/-pi က အောက်ကိုတွဲကျ၊ pi/2 က ဘေးတိုက်ဖြစ်တယ်။
         wrapped_pole_angle = wrap(observation.pole_angle)
         # cos(angle) turns the pole angle into a height-like score:
         # - cos(0) = 1, so upright gets the best score.
         # - cos(pi/2) = 0, so sideways gets a neutral score.
         # - cos(pi) = -1, so hanging downward gets the worst score.
-        # This gives the policy a basic "swing up and keep the pole high"
-        # reward before the extra upright-hold bonus is added below.
-        # မြန်မာ: cos(angle) ကိုသုံးပြီး pole မြင့်/မမြင့် score ထုတ်တယ်။
-        # မတ်တတ်ဆို +1, ဘေးတိုက်ဆို 0, အောက်ကိုတွဲကျဆို -1 ဖြစ်တယ်။
         swing_up_score = float(np.cos(wrapped_pole_angle))
         # Reward slow pole motion near upright.
-        #
-        # observation.pole_angular_velocity means "how fast the pole angle is
-        # changing." A value near 0 means the pole is almost still. A large
-        # positive or negative value means the pole is spinning fast.
-        #
-        # Divide by SWING_UP_RATE_SCALE to measure speed relative to the speed
-        # we care about. Then square it so fast clockwise and fast
-        # counter-clockwise are both punished the same way.
-        #
-        # exp(-0.5 * x^2) is close to 1 when x is near 0, and moves toward 0 as
-        # x gets larger. Example: x=0 -> 1.0, x=1 -> 0.61, x=2 -> 0.14.
-        # မြန်မာ: pole angular velocity က pole ဘယ်လောက်မြန်မြန်လှည့်နေလဲဆိုတာ။
-        # 0 နားဆို မလှည့်သလောက်ဖြစ်ပြီး bonus က 1 နားရှိတယ်။ မြန်လာလေလေ
-        # exp(...) တန်ဖိုးက 0 ဘက်ကျသွားတယ်။
+        # pole_angular_velocity near 0 -> almost still; large -> spinning fast.
+        # exp(-0.5 * x^2): x=0 -> 1.0, x=1 -> 0.61, x=2 -> 0.14.
         slow_motion_bonus = float(
             np.exp(-0.5 * (observation.pole_angular_velocity / SWING_UP_RATE_SCALE) ** 2)
         )
         # Only give the slow-motion bonus when the pole is close enough to
-        # upright. This prevents a bad solution where the pole hangs downward
-        # and moves slowly, which is easy but not the goal.
-        # မြန်မာ: pole က မတ်တတ်နားရောက်မှ ဒီ bonus ကိုပေးတယ်။ အောက်မှာငြိမ်နေတာက
-        # လွယ်ပေမယ့် goal မဟုတ်တဲ့အတွက် bonus မပေးဘူး။
+        # upright. Prevents rewarding a pole that hangs still downward.
         upright_hold_bonus = (
             slow_motion_bonus if abs(wrapped_pole_angle) < HOLD_BONUS_ANGLE else 0.0
         )
-        # Total reward combines "what we want" with small penalties:
-        #
-        # 1. swing_up_score:
-        #    Positive when the pole is high/upright, negative when it hangs
-        #    downward.
-        #
-        # 2. HOLD_BONUS_WEIGHT * upright_hold_bonus:
-        #    Extra reward for being near upright and moving slowly. The weight
-        #    controls how important this holding bonus is.
-        #
-        # 3. -0.05 * cart_position^2:
-        #    Penalize the cart for moving far from the center of the rail.
-        #    Squaring means left and right are punished the same way.
-        #
-        # 4. -0.01 * cart_velocity^2:
-        #    Penalize the cart for moving too fast, so it learns smoother motion.
-        #
-        # 5. -0.001 * force_command^2:
-        #    Penalize using large motor force, so the policy does not solve the
-        #    task by pushing as hard as possible all the time.
-        #
-        # မြန်မာ: reward စုစုပေါင်းမှာ pole ကိုမြင့်အောင်ထားတာနဲ့ မတ်တတ်နားမှာ
-        # နှေးနှေးထိန်းတာကို ဆုပေးတယ်။ cart အလယ်ကနေ ဝေးတာ၊ cart မြန်တာ၊ force
-        # အရမ်းကြီးသုံးတာတွေကို penalty နုတ်တယ်။
+        # Total reward:
+        # 1. swing_up_score: high/upright good, hanging bad
+        # 2. HOLD_BONUS_WEIGHT * upright_hold_bonus: hold near upright slowly
+        # 3. -0.05 * cart_position^2: stay near rail center
+        # 4. -0.01 * cart_velocity^2: smoother cart motion
+        # 5. -0.001 * force_command^2: avoid always pushing hard
         reward = (
             swing_up_score
             + HOLD_BONUS_WEIGHT * upright_hold_bonus
@@ -350,75 +297,53 @@ class CartPoleEnv:
         )
 
         # Mark the pole as "caught" once it has reached near upright at least
-        # once during the episode.
-        #
-        # Why keep this flag? Before the pole is caught, it is allowed to be far
-        # away because the task starts from difficult angles, sometimes hanging
-        # downward. After the pole has reached upright once, falling far away
-        # again should end the episode because the policy failed to hold it.
-        # မြန်မာ: pole က မတ်တတ်နားတစ်ခါရောက်ဖူးရင် caught=True ဖြစ်တယ်။
-        # အဲဒီနောက် ပြန်ဝေးသွားရင် balance မထိန်းနိုင်တာလို့ယူပြီး episode ကို
-        # အဆုံးသတ်နိုင်ဖို့ ဒီ flag ကိုသိမ်းထားတာ။
+        # once. After caught, falling far away ends the episode via is_terminated.
         if abs(wrapped_pole_angle) < UPRIGHT_CATCH_ANGLE:
             self.caught = True
 
-        # terminated means the episode ended because the physical task failed.
-        #
-        # Failure case 1: the cart moved too far left or right on the rail.
-        # abs(...) is used because both directions are bad.
-        #
-        # Failure case 2: the pole was already caught near upright, but later
-        # moved farther than FALL_ANGLE away from upright. This teaches the
-        # policy that swing-up is not enough; it must keep balancing afterward.
-        # မြန်မာ: terminated=True ဆိုတာ task ပျက်လို့ episode ပြီးတာ။ cart က rail
-        # အပြင်ထွက်သွားရင်ဖြစ်နိုင်တယ်၊ ဒါမှမဟုတ် pole ကိုမတ်တတ်နားရောက်ပြီးမှ
-        # ပြန်ပြုတ်သွားရင်လည်း ဖြစ်နိုင်တယ်။
-        terminated = abs(observation.cart_position) > TERMINATION_POSITION or (
+        info = {"upright": float(abs(wrapped_pole_angle) < HOLD_BONUS_ANGLE)}
+        return float(reward), info
+
+    def is_terminated(self, observation: ObservationValue) -> bool:
+        """True when the task failed: cart off rail, or caught pole fell.
+
+        Also updates self.caught if the pole is near upright on this observation,
+        so fall-after-catch detection stays correct even if called alone.
+
+        မြန်မာ: task ပျက်လား စစ်တယ် (cart အပြင်ထွက် / caught pole ပြုတ်)။
+        """
+        wrapped_pole_angle = wrap(observation.pole_angle)
+        if abs(wrapped_pole_angle) < UPRIGHT_CATCH_ANGLE:
+            self.caught = True
+        return abs(observation.cart_position) > TERMINATION_POSITION or (
             self.caught and abs(wrapped_pole_angle) > FALL_ANGLE
         )
-        # truncated means "stop because the time limit was reached", not because
-        # the task failed. This is like saying: the episode ran long enough, so
-        # start a new one even if the cart and pole are still valid.
-        # မြန်မာ: truncated=True ဆိုတာ task မပျက်ဘဲ time limit ပြည့်လို့ episode
-        # ကိုရပ်တာ။
-        truncated = self.step_count >= self.max_episode_steps
 
-        # Return the standard Gym-style step tuple:
-        #
-        # observation:
-        #   The next ObservationValue after applying the action. The training
-        #   loop feeds this into the network on the next step.
-        #
-        # reward:
-        #   One float score for the action that just happened. PPO later uses
-        #   many rewards to decide which actions were good or bad.
-        #
-        # terminated:
-        #   True when the environment ended because of task failure, such as the
-        #   cart leaving the rail or the caught pole falling.
-        #
-        # truncated:
-        #   True when the episode ended only because the time limit was reached.
-        #
-        # info:
-        #   Extra diagnostics. Training does not need this for PPO math, but it
-        #   is useful for logging/debugging.
-        #
-        # မြန်မာ: return tuple က Gym style ဖြစ်တယ်။ observation က နောက် input၊
-        # reward က ဒီ action ရဲ့ score၊ terminated က task ပျက်လို့ပြီးတာ၊
-        # truncated က time limit ကြောင့်ပြီးတာ၊ info က debug/logging အတွက်ပါ။
-        return (
-            observation,
-            float(reward),
-            terminated,
-            truncated,
-            # Store a simple upright flag in info:
-            # 1.0 means the pole is inside the upright bonus angle on this step.
-            # 0.0 means it is outside that angle.
-            # မြန်မာ: upright=1.0 ဆိုရင် ဒီ step မှာ pole က မတ်တတ် bonus angle
-            # အတွင်းမှာရှိတယ်။ 0.0 ဆိုရင် အပြင်မှာရှိတယ်။
-            {"upright": float(abs(wrapped_pole_angle) < HOLD_BONUS_ANGLE)},
-        )
+    def is_truncated(self) -> bool:
+        """True when the episode hit the time limit (not a physical failure).
+
+        မြန်မာ: time limit ပြည့်လို့ episode ရပ်ရလား စစ်တယ်။
+        """
+        return self.step_count >= self.max_episode_steps
+
+    def step(self, action: np.ndarray) -> tuple[ObservationValue, float, bool, bool, dict[str, float]]:
+        """Gym-style wrapper: apply action, read obs, score, then check done.
+
+        Split under the hood as:
+          force_command = apply_action(action)
+          observation = get_observation()
+          reward, info = score_transition(...)
+          terminated = is_terminated(observation)
+          truncated = is_truncated()
+
+        မြန်မာ: step() က အောက်က အပိုင်းတွေကို ဆက်ခေါ်ပေးတဲ့ Gym wrapper။
+        """
+        force_command = self.apply_action(action)
+        observation = self.get_observation()
+        reward, info = self.calculate_score_of_given_observation(observation, force_command)
+        terminated = self.is_terminated(observation)
+        truncated = self.is_truncated()
+        return observation, reward, terminated, truncated, info
 
     def close(self) -> None:
         """Objective: match the usual environment cleanup API.

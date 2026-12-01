@@ -30,9 +30,12 @@ def rollout_policy(
             observation_as_tensor = observation.to_tensor(device)
             with torch.no_grad():
                 action, _ = network.act_deterministic(observation_as_tensor)
-            observation, reward, terminated, truncated, _ = environment.step(
-                to_numpy_action(action)
-            )
+            # Split Gym step(): physics -> read state -> reward -> done flags.
+            force_command = environment.apply_action(to_numpy_action(action))
+            observation = environment.get_observation()
+            reward, _ = environment.calculate_score_of_given_observation(observation, force_command)
+            terminated = environment.is_terminated(observation)
+            truncated = environment.is_truncated()
             current_episode_reward += reward
             current_episode_length += 1
             if terminated or truncated:
@@ -77,7 +80,11 @@ def play_policy(network: ActorCritic, device: torch.device) -> None:
             observation_as_tensor = observation.to_tensor(device)
             with torch.no_grad():
                 action, _ = network.act_deterministic(observation_as_tensor)
-            observation, _, _, truncated, _ = environment.step(to_numpy_action(action))
+            # Split Gym step(): physics -> read state -> reward -> done flags.
+            force_command = environment.apply_action(to_numpy_action(action))
+            observation = environment.get_observation()
+            environment.calculate_score_of_given_observation(observation, force_command)
+            truncated = environment.is_truncated()
             viewer.sync()
 
             # Only restart on the long play timeout, not when the pole falls.

@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import torch
-import torch.nn as nn
-import torch.optim as optim
+from torch import nn, optim
 
 from config import (
     CLIP_EPSILON,
@@ -13,7 +12,6 @@ from config import (
     VALUE_COEFFICIENT,
 )
 from network import ActorCritic
-
 
 ### PPO Update Explanation
 #
@@ -160,14 +158,14 @@ def ppo_update(
             minibatch_returns = return_batch[minibatch_indices]
 
             # Re-score the old raw actions using the current network. Passing
-            # minibatch_raw_actions tells get_action_and_value() not to sample a
+            # minibatch_raw_actions tells predict_action_and_value() not to sample a
             # new action, but to calculate how likely the old action is now.
             # We ignore the returned action and raw_action with underscores
             # because PPO only needs new_log_probabilities, entropy, and values.
             # မြန်မာ: old raw actions တွေကို current policy နဲ့ probability
             # ပြန်တွက်တယ်။ action အသစ် sample မလုပ်ဘူး။ PPO update အတွက်
             # new_log_probabilities, entropy, new_values ပဲလိုတယ်။
-            _, _, new_log_probabilities, entropy, new_values = network.get_action_and_value(
+            _, _, new_log_probabilities, entropy, new_values = network.predict_action_and_value(
                 minibatch_observations,
                 minibatch_raw_actions,
             )
@@ -183,57 +181,90 @@ def ppo_update(
             # Normalize advantages inside this minibatch so they have mean 0 and
             # standard deviation 1. This keeps policy-gradient sizes more stable.
             # 1e-8 prevents division by zero if all advantages are identical.
-            # မြန်မာ: advantage တွေကို mean 0, standard deviation 1 ဖြစ်အောင်
-            # normalize လုပ်တယ်။ ဒီလိုလုပ်တာက gradient size ကိုပိုတည်ငြိမ်စေတယ်။
+            #
+            # .mean() = average of all advantage values in this minibatch.
+            # .std()  = how spread out those values are around that average.
+            # Sample: minibatch_advantages = tensor([2.0, 4.0, 6.0])
+            #   .mean()              = 4.0
+            #   .std(unbiased=False) = sqrt(((2-4)^2 + (4-4)^2 + (6-4)^2) / 3)
+            #                        = sqrt((4 + 0 + 4) / 3) = sqrt(8/3) ≈ 1.63
+            #   normalized           = (advantages - 4.0) / (1.63 + 1e-8)
+            #                        ≈ tensor([-1.22, 0.0, 1.22])
+            # unbiased=False uses /N (population std), not /(N-1). That matches
+            # the usual "normalize this batch" formula in deep learning.
+            # မြန်မာ: .mean() က minibatch အတွင်း average။ .std() က average
+            # ပတ်လည် ဘယ်လောက်ပြန့်နေလဲ။ normalize လုပ်ရင် mean≈0, std≈1 ဖြစ်တယ်။
             minibatch_advantages = (minibatch_advantages - minibatch_advantages.mean()) / (
                 minibatch_advantages.std(unbiased=False) + 1e-8
             )
 
-            # Unclipped objective: if advantage is positive, increase this
-            # action's probability; if negative, decrease it.
-            # မြန်မာ: unclipped objective က advantage positive ဆို action
-            # probability တိုးချင်တယ်၊ negative ဆို လျှော့ချင်တယ်။
-            unclipped_policy_objective = probability_ratio * minibatch_advantages
-            # Clipped objective: limit the ratio to a small range around 1.
-            # This prevents the actor from changing too much in one update.
+            # What "unclipped" vs "clipped" means:
             #
+            #   unclipped = use the real probability ratio as-is
+            #               ratio * advantage
+            #
+            #   clipped   = first force the ratio into a narrow band around 1,
+            #               then multiply by advantage
+            #               clamp(ratio, 1-ε, 1+ε) * advantage
+            #
+            # "Clip" means cut off extremes. If the new policy made an action
+            # much more/less likely than the old one (ratio far from 1), pretend
+            # the change was smaller so one update cannot rewrite the policy.
+            #
+            # With CLIP_EPSILON = 0.2, clamp range is [0.8, 1.2]:
+            #   | ratio | unclipped uses | clipped uses |
+            #   |-------|----------------|--------------|
+            #   | 1.80  | 1.80           | 1.20         |
+            #   | 1.10  | 1.10           | 1.10         |
+            #   | 0.50  | 0.50           | 0.80         |
+            #
+            # မြန်မာ: unclipped = ratio အစစ်အမှန်သုံး။ clipped = ratio ကို
+            # 1 အနီးက range ထဲဖြတ်ပြီးမှသုံး။ အရမ်းပြောင်းတာကိုကန့်သတ်တာ။
+            #
+            # unclipped_policy_objective = probability_ratio * advantage
+            # This is the raw "how much should we push this action?" score.
+            # - probability_ratio = π_new / π_old
+            # - advantage > 0: good action -> want ratio higher (do it more)
+            # - advantage < 0: bad action  -> want ratio lower  (do it less)
+            #
+            # Sample: advantage = +1.0 -> ratio 1.5 -> unclipped = 1.5
+            # Sample: advantage = -1.0 -> ratio 1.5 -> unclipped = -1.5
+            unclipped_policy_objective: torch.Tensor = probability_ratio * minibatch_advantages
+            # clipped_policy_objective = clamp(ratio, 1-ε, 1+ε) * advantage
+            #
+            # Same idea as unclipped, but ratio is limited near 1.
             # torch.clamp(value, min, max) keeps value inside [min, max].
-            # Example with CLIP_EPSILON=0.2:
-            # - ratio 0.50 becomes 0.80
-            # - ratio 1.10 stays 1.10
-            # - ratio 1.80 becomes 1.20
-            # In PPO, this says the new policy should not make an old action
-            # much less likely or much more likely in a single update.
-            # မြန်မာ: clipped objective က ratio ကို 1 နားက range သေးသေးထဲကပ်ထားတယ်။
-            # ဒါကြောင့် update တစ်ခါမှာ policy အရမ်းမပြောင်းဘူး။
-            # torch.clamp(...) is the PyTorch tensor version of NumPy's
-            # np.clip(...). Both mean "limit this value to a min/max range."
-            # We use clamp here because probability_ratio is a Torch tensor.
-            clipped_policy_objective = (
+            #
+            # Sample with advantage = +1.0, CLIP_EPSILON = 0.2:
+            #   | ratio | unclipped (= ratio*adv) | clipped (= clamp(ratio)*adv) |
+            #   |-------|-------------------------|------------------------------|
+            #   | 0.50  | 0.50                    | 0.80                         |
+            #   | 1.10  | 1.10                    | 1.10                         |
+            #   | 1.80  | 1.80                    | 1.20                         |
+            clipped_policy_objective: torch.Tensor = (
                 torch.clamp(probability_ratio, 1.0 - CLIP_EPSILON, 1.0 + CLIP_EPSILON)
                 * minibatch_advantages
             )
-            # PPO uses the smaller objective to be conservative. PyTorch
-            # optimizers minimize losses, so the actor objective is negated.
-            # မြန်မာ: PPO က conservative ဖြစ်ဖို့ objective နှစ်ခုထဲက ပိုသေးတာကိုသုံးတယ်။
-            # PyTorch optimizer က minimize လုပ်တာဖြစ်လို့ actor objective ကို negative ပြောင်းတယ်။
-            # torch.minimum(a, b) compares two tensors element by element and
-            # keeps the smaller value for each sample. PPO uses the smaller of
-            # unclipped and clipped objectives so the policy update stays
-            # conservative.
-            # .mean() averages all samples in the minibatch into one scalar loss
-            # number, because backprop needs one final loss value to optimize.
-            # မြန်မာ: torch.minimum က sample တစ်ခုချင်းအတွက် objective နှစ်ခုထဲက
-            # ပိုသေးတာကိုရွေးတယ်။ .mean() က minibatch တစ်ခုလုံးကို average လုပ်ပြီး
-            # scalar loss တစ်ခုထုတ်ပေးတယ်။
-            actor_loss = -torch.minimum(unclipped_policy_objective, clipped_policy_objective).mean()
+            # PPO takes the more conservative (smaller) of the two objectives,
+            # then negates it because Adam minimizes loss.
+            #
+            # Sample with advantage = +1.0:
+            #   ratio 1.80 -> min(1.80, 1.20) = 1.20 -> actor_loss uses -1.20
+            #   ratio 1.10 -> min(1.10, 1.10) = 1.10 -> actor_loss uses -1.10
+            #   ratio 0.50 -> min(0.50, 0.80) = 0.50 -> actor_loss uses -0.50
+            #
+            # torch.minimum picks the smaller value per sample.
+            # .mean() turns the minibatch into one scalar loss for backward().
+            # မြန်မာ: objective နှစ်ခုထဲက ပိုသေးတာယူပြီး negative လုပ်မှ
+            # PyTorch minimize path နဲ့ actor က သင်နိုင်တယ်။
+            actor_loss: torch.Tensor = -torch.minimum(unclipped_policy_objective, clipped_policy_objective).mean()
 
             # Critic loss trains V(s). If new_values are far from minibatch_returns,
             # the squared error is large. VALUE_COEFFICIENT controls how strongly
             # this critic error affects total_loss.
             # မြန်မာ: critic_loss က V(s) prediction ကို return target နားရောက်အောင်သင်တာ။
             # prediction နဲ့ target ဝေးလေလေ squared error ကြီးလေလေ။
-            critic_loss = VALUE_COEFFICIENT * (minibatch_returns - new_values).pow(2).mean()
+            critic_loss: torch.Tensor = VALUE_COEFFICIENT * (minibatch_returns - new_values).pow(2).mean()
             # Entropy measures policy randomness. Higher entropy means the
             # Gaussian policy is still exploring.
             # မြန်မာ: entropy က policy ဘယ်လောက် random/exploring ဖြစ်နေလဲတိုင်းတာတာ။
