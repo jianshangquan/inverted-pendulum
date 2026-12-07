@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any, cast
+
 import mujoco
 import numpy as np
 
@@ -18,6 +21,13 @@ from config import (
     UPRIGHT_CATCH_ANGLE,
 )
 from observation_value import ObservationValue
+
+# MuJoCo re-exports these from a pybind11 extension (`mujoco._functions`).
+# They exist at runtime, but type checkers often cannot see them on `mujoco`.
+_MjStepFn = Callable[[Any, Any], None]
+mj_step = cast(_MjStepFn, getattr(mujoco, "mj_step"))
+mj_forward = cast(_MjStepFn, getattr(mujoco, "mj_forward"))
+mj_resetData = cast(_MjStepFn, getattr(mujoco, "mj_resetData"))
 
 
 def wrap(angle: float) -> float:
@@ -93,7 +103,7 @@ class CartPoleEnv:
         How it works: call MuJoCo's reset helper on this model/data pair.
         """
         # This resets qpos, qvel, controls, timers, and other simulation data.
-        mujoco.mj_resetData(self.model, self.data)
+        mj_resetData(self.model, self.data)
 
     def _resolve_starting_pole_angle(self, pole_angle: float | None) -> float:
         """Objective: choose the pole angle for the next reset.
@@ -132,7 +142,7 @@ class CartPoleEnv:
         """
         # After editing qpos/qvel directly, mj_forward updates MuJoCo's derived
         # quantities so sensors, positions, and later stepping are consistent.
-        mujoco.mj_forward(self.model, self.data)
+        mj_forward(self.model, self.data)
 
     def _begin_episode(self, pole_angle: float) -> None:
         """Objective: reset episode bookkeeping.
@@ -240,7 +250,7 @@ class CartPoleEnv:
         # One policy/control step is 20 ms; one MuJoCo physics step is 2 ms.
         # SUBSTEPS=10 -> 10 * 2 ms = 20 ms with the same force command.
         for _ in range(SUBSTEPS):
-            mujoco.mj_step(self.model, self.data)
+            mj_step(self.model, self.data)
         # Count one policy/control step, not one internal MuJoCo substep.
         self.step_count += 1
         return force_command

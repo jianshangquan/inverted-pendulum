@@ -192,8 +192,8 @@ raw_action_buffer length = 2048
 log_probability_buffer length = 2048
 reward_buffer length = 2048
 termination_buffer length = 2048
-value_buffer length = 2048
-next_value_buffer length = 2048
+critic_value_buffer length = 2048
+next_critic_value_buffer length = 2048
 ```
 
 Then these Python lists become Torch tensors:
@@ -201,11 +201,11 @@ Then these Python lists become Torch tensors:
 ```text
 observation_batch shape = (2048, 5)
 raw_action_batch shape = (2048, 1)
-old_log_probability_batch shape = (2048,)
+log_probability_batch shape = (2048,)
 reward_batch shape = (2048,)
 termination_batch shape = (2048,)
-value_batch shape = (2048,)
-next_value_batch shape = (2048,)
+critic_value_batch shape = (2048,)
+next_critic_value_batch shape = (2048,)
 ```
 
 ## 8. GAE Does Not Calculate Reward Batch
@@ -243,8 +243,8 @@ GAE uses:
 ```text
 reward_batch
 termination_batch
-value_batch
-next_value_batch
+critic_value_batch
+next_critic_value_batch
 ```
 
 and returns:
@@ -265,7 +265,7 @@ Example:
 
 ```text
 reward_batch = [1.0, 1.0]
-value_batch = [0.5, 0.5]
+critic_value_batch = [0.5, 0.5]
 
 advantage_batch = [1.46525, 0.5]
 return_batch = [1.96525, 1.0]
@@ -278,7 +278,7 @@ After GAE, PPO uses:
 ```text
 observation_batch
 raw_action_batch
-old_log_probability_batch
+log_probability_batch
 advantage_batch
 return_batch
 ```
