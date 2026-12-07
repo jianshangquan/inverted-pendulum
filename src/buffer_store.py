@@ -8,37 +8,42 @@ import torch
 
 @dataclass
 class RolloutBatches:
-    """Torch tensors for one PPO rollout, ready for GAE and policy update."""
+    # All rollout data packed into torch tensors for learning.
+    # T = number of control steps collected (usually 2048).
 
     observation_batch: torch.Tensor
-    """States ``s_t``, shape ``(T, obs_dim)``."""
+    # States s_t. Shape: (T, 5)
 
     raw_action_batch: torch.Tensor
-    """Pre-tanh actions sampled from the policy, shape ``(T, act_dim)``."""
+    # Actions before tanh. Shape: (T, 1)
 
     log_probability_batch: torch.Tensor
-    """Log-probs of those actions under the behavior policy, shape ``(T,)``."""
+    # How likely each action was under the old policy. Shape: (T,)
 
     reward_batch: torch.Tensor
-    """Step rewards ``r_t``, shape ``(T,)``."""
+    # Reward at each step. Shape: (T,)
 
     termination_batch: torch.Tensor
-    """Episode-end flags (1.0 if terminated, else 0.0), shape ``(T,)``."""
+    # 1.0 if the episode truly ended, else 0.0. Shape: (T,)
 
     critic_value_batch: torch.Tensor
-    """Critic values ``V(s_t)`` at sample time, shape ``(T,)``."""
+    # Critic guess V(s_t). Shape: (T,)
 
     next_critic_value_batch: torch.Tensor
-    """Critic values ``V(s_{t+1})`` (0.0 if terminated), shape ``(T,)``."""
+    # Critic guess V(s_{t+1}), or 0.0 after a true fall. Shape: (T,)
 
 
 class BufferStore:
-    """Collect one PPO rollout, then pack it into Torch tensor batches."""
+    # Temporary storage for one rollout.
+    #
+    # During collection we append Python lists.
+    # After the rollout is full, to_batches() converts them to tensors.
 
     def __init__(self) -> None:
         self.clear()
 
     def clear(self) -> None:
+        # Start a new empty rollout.
         self.observation_buffer: list[np.ndarray] = []
         self.raw_action_buffer: list[np.ndarray] = []
         self.log_probability_buffer: list[float] = []
@@ -57,6 +62,7 @@ class BufferStore:
         critic_value: float,
         next_critic_value: float,
     ) -> None:
+        # Save one control step of experience.
         self.observation_buffer.append(np.asarray(observation, dtype=np.float32))
         self.raw_action_buffer.append(np.asarray(raw_action, dtype=np.float32))
         self.log_probability_buffer.append(float(log_probability))
@@ -66,40 +72,49 @@ class BufferStore:
         self.next_critic_value_buffer.append(float(next_critic_value))
 
     def to_batches(self, device: torch.device) -> RolloutBatches:
+        # Convert the Python lists into one torch tensor per field.
+        observation_batch = torch.as_tensor(
+            np.array(self.observation_buffer),
+            dtype=torch.float32,
+            device=device,
+        )
+        raw_action_batch = torch.as_tensor(
+            np.array(self.raw_action_buffer),
+            dtype=torch.float32,
+            device=device,
+        )
+        log_probability_batch = torch.as_tensor(
+            self.log_probability_buffer,
+            dtype=torch.float32,
+            device=device,
+        )
+        reward_batch = torch.as_tensor(
+            self.reward_buffer,
+            dtype=torch.float32,
+            device=device,
+        )
+        termination_batch = torch.as_tensor(
+            self.termination_buffer,
+            dtype=torch.float32,
+            device=device,
+        )
+        critic_value_batch = torch.as_tensor(
+            self.critic_value_buffer,
+            dtype=torch.float32,
+            device=device,
+        )
+        next_critic_value_batch = torch.as_tensor(
+            self.next_critic_value_buffer,
+            dtype=torch.float32,
+            device=device,
+        )
+
         return RolloutBatches(
-            observation_batch=torch.as_tensor(
-                np.array(self.observation_buffer),
-                dtype=torch.float32,
-                device=device,
-            ),
-            raw_action_batch=torch.as_tensor(
-                np.array(self.raw_action_buffer),
-                dtype=torch.float32,
-                device=device,
-            ),
-            log_probability_batch=torch.as_tensor(
-                self.log_probability_buffer,
-                dtype=torch.float32,
-                device=device,
-            ),
-            reward_batch=torch.as_tensor(
-                self.reward_buffer,
-                dtype=torch.float32,
-                device=device,
-            ),
-            termination_batch=torch.as_tensor(
-                self.termination_buffer,
-                dtype=torch.float32,
-                device=device,
-            ),
-            critic_value_batch=torch.as_tensor(
-                self.critic_value_buffer,
-                dtype=torch.float32,
-                device=device,
-            ),
-            next_critic_value_batch=torch.as_tensor(
-                self.next_critic_value_buffer,
-                dtype=torch.float32,
-                device=device,
-            ),
+            observation_batch=observation_batch,
+            raw_action_batch=raw_action_batch,
+            log_probability_batch=log_probability_batch,
+            reward_batch=reward_batch,
+            termination_batch=termination_batch,
+            critic_value_batch=critic_value_batch,
+            next_critic_value_batch=next_critic_value_batch,
         )
