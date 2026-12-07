@@ -33,7 +33,7 @@ This is the action I think is best, but sample around it while learning.
 In `src/network.py`, this line gets the actor's best guess:
 
 ```python
-action_mean, state_value = self(observation)
+action_mean, critic_value = self(observation)
 ```
 
 `action_mean` is the center of the action distribution. It is the push the

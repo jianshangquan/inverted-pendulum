@@ -66,7 +66,6 @@ class Tracking:
 
     def add_step_reward(self, reward: float) -> None:
         self.set_current_episode_reward(self.get_current_episode_reward() + reward)
-        self.set_completed_control_steps(self.get_completed_control_steps() + 1)
 
     def finish_episode(self) -> float:
         finished_episode_rewards = self.get_finished_episode_rewards()

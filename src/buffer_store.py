@@ -8,13 +8,28 @@ import torch
 
 @dataclass
 class RolloutBatches:
+    """Torch tensors for one PPO rollout, ready for GAE and policy update."""
+
     observation_batch: torch.Tensor
+    """States ``s_t``, shape ``(T, obs_dim)``."""
+
     raw_action_batch: torch.Tensor
-    old_log_probability_batch: torch.Tensor
+    """Pre-tanh actions sampled from the policy, shape ``(T, act_dim)``."""
+
+    log_probability_batch: torch.Tensor
+    """Log-probs of those actions under the behavior policy, shape ``(T,)``."""
+
     reward_batch: torch.Tensor
+    """Step rewards ``r_t``, shape ``(T,)``."""
+
     termination_batch: torch.Tensor
-    value_batch: torch.Tensor
-    next_value_batch: torch.Tensor
+    """Episode-end flags (1.0 if terminated, else 0.0), shape ``(T,)``."""
+
+    critic_value_batch: torch.Tensor
+    """Critic values ``V(s_t)`` at sample time, shape ``(T,)``."""
+
+    next_critic_value_batch: torch.Tensor
+    """Critic values ``V(s_{t+1})`` (0.0 if terminated), shape ``(T,)``."""
 
 
 class BufferStore:
@@ -29,8 +44,8 @@ class BufferStore:
         self.log_probability_buffer: list[float] = []
         self.reward_buffer: list[float] = []
         self.termination_buffer: list[float] = []
-        self.value_buffer: list[float] = []
-        self.next_value_buffer: list[float] = []
+        self.critic_value_buffer: list[float] = []
+        self.next_critic_value_buffer: list[float] = []
 
     def append(
         self,
@@ -39,16 +54,16 @@ class BufferStore:
         log_probability: float,
         reward: float,
         terminated: bool,
-        value: float,
-        next_value: float,
+        critic_value: float,
+        next_critic_value: float,
     ) -> None:
         self.observation_buffer.append(np.asarray(observation, dtype=np.float32))
         self.raw_action_buffer.append(np.asarray(raw_action, dtype=np.float32))
         self.log_probability_buffer.append(float(log_probability))
         self.reward_buffer.append(float(reward))
         self.termination_buffer.append(float(terminated))
-        self.value_buffer.append(float(value))
-        self.next_value_buffer.append(float(next_value))
+        self.critic_value_buffer.append(float(critic_value))
+        self.next_critic_value_buffer.append(float(next_critic_value))
 
     def to_batches(self, device: torch.device) -> RolloutBatches:
         return RolloutBatches(
@@ -62,7 +77,7 @@ class BufferStore:
                 dtype=torch.float32,
                 device=device,
             ),
-            old_log_probability_batch=torch.as_tensor(
+            log_probability_batch=torch.as_tensor(
                 self.log_probability_buffer,
                 dtype=torch.float32,
                 device=device,
@@ -77,13 +92,13 @@ class BufferStore:
                 dtype=torch.float32,
                 device=device,
             ),
-            value_batch=torch.as_tensor(
-                self.value_buffer,
+            critic_value_batch=torch.as_tensor(
+                self.critic_value_buffer,
                 dtype=torch.float32,
                 device=device,
             ),
-            next_value_batch=torch.as_tensor(
-                self.next_value_buffer,
+            next_critic_value_batch=torch.as_tensor(
+                self.next_critic_value_buffer,
                 dtype=torch.float32,
                 device=device,
             ),

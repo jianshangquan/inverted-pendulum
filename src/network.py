@@ -35,9 +35,13 @@ class ActorCriticNetwork(nn.Module):
         shared_features = self.shared(observation)
         # မြန်မာ: actor head က action mean ထုတ်တယ်။
         action_mean = self.actor_mean(shared_features)
-        # မြန်မာ: critic head က state value V(s) ထုတ်တယ်။
-        state_value = self.critic(shared_features)
-        return action_mean, state_value
+        # critic_value is V(s): the critic's estimate of how much discounted
+        # future reward this state is worth (not which action to take).
+        # Shape: (batch_size, 1). Later squeezed to (batch_size,) for GAE/PPO.
+        # မြန်မာ: critic_value က V(s) — ဒီ state ကနေ အနာဂတ် reward ဘယ်လောက်
+        # မျှော်လင့်နိုင်လဲဆိုတဲ့ ခန့်မှန်းချက်။ action ရွေးတာ မဟုတ်ဘူး။
+        critic_value = self.critic(shared_features)
+        return action_mean, critic_value
 
 
 
@@ -77,7 +81,7 @@ class ActorCriticNetwork(nn.Module):
             raw_action: Unsquashed Gaussian action, saved for PPO re-scoring.
             log_probability: Log probability of the squashed action.
             entropy: Policy randomness score, used for exploration bonus.
-            state_value: Critic estimate V(s) for each observation.
+            critic_value: Critic estimate V(s) for each observation.
 
         မြန်မာ:
             observation က environment state batch ဖြစ်တယ်။
@@ -88,10 +92,10 @@ class ActorCriticNetwork(nn.Module):
         # Sample:
         # observation = tensor([[0.01, 0.02, 0.10, 0.99, -0.03]])
         # action_mean = tensor([[0.20]])        # actor's preferred raw push
-        # state_value = tensor([[12.40]])       # critic's V(s) estimate
+        # critic_value = tensor([[12.40]])      # critic's V(s) estimate
         # မြန်မာ: forward() ကိုခေါ်ပြီး actor ရဲ့ mean action နဲ့ critic ရဲ့ V(s)
         # ခန့်မှန်းချက်ကိုရယူတယ်။
-        action_mean, state_value = self(observation) # call the forward method
+        action_mean, critic_value = self(observation)
         # Convert the learned log standard deviation into the actual standard
         # deviation used by the Gaussian. This std is shared across states, then
         # expanded to match the action_mean batch shape.
@@ -208,7 +212,7 @@ class ActorCriticNetwork(nn.Module):
         # raw_action = tensor([[0.37]])       # saved for PPO
         # log_probability = tensor([-0.32])   # old/new action likelihood score
         # entropy = tensor([0.91])            # randomness bonus signal
-        # state_value.squeeze(-1) = tensor([12.40])
+        # critic_value.squeeze(-1) = tensor([12.40])
         # မြန်မာ: return ထဲမှာ environment ကိုပို့မယ့် action, PPO update အတွက်
         # raw_action/log_probability/entropy, critic value estimate တွေပါဝင်တယ်။
         return (
@@ -216,7 +220,7 @@ class ActorCriticNetwork(nn.Module):
             raw_action,
             log_probability,
             entropy,
-            state_value.squeeze(-1),
+            critic_value.squeeze(-1),
         )
 
     def predict_critic_value(self, observation: torch.Tensor) -> torch.Tensor:
@@ -229,14 +233,14 @@ class ActorCriticNetwork(nn.Module):
         မြန်မာ: critic ရဲ့ V(s) ပဲပြန်ပေးတယ်။ bootstrap အတွက်သုံးတယ်။
         action sample မလိုရင် predict_action_and_value မခေါ်ဘူး။
         """
-        _, state_value = self(observation)
-        return state_value.squeeze(-1)
+        _, critic_value = self(observation)
+        return critic_value.squeeze(-1)
 
     def act_deterministic(self, observation: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # မြန်မာ: evaluation/playback အတွက် random sample မလုပ်ဘဲ actor mean ကို
         # တိုက်ရိုက် action အဖြစ်သုံးတယ်။
-        action_mean, state_value = self(observation)
+        action_mean, critic_value = self(observation)
         # မြန်မာ: mean action ကို tanh နဲ့ [-1, 1] ထဲကပ်တယ်။
         squashed_action = torch.tanh(action_mean)
         # မြန်မာ: deterministic action နဲ့ critic value ကိုပြန်ပေးတယ်။
-        return squashed_action, state_value.squeeze(-1)
+        return squashed_action, critic_value.squeeze(-1)
